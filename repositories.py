@@ -182,12 +182,6 @@ OPENAIRE_TRIAL_FOLDER = "openaire-trial"
 # with GetRecord. A list that differs from the previous record's is the record's own (943 of 943 checked against
 # GetRecord); an equal one was carried about half the time (same author on consecutive chapters is common).
 CARRYOVER_ENDPOINTS = {"asswjsx35xuxkrfsyfwn"}  # Cairn.info, oai.cairn.info/oai.php
-# Feeds the daily run harvests through today instead of yesterday (oxjob #2747). arXiv announces at 01:00 UTC and stamps
-# that announcement's records with the same UTC date (2611.23085: announced 18 Nov 01:00 UTC, datestamp 2026-11-18), so
-# with 'until' = yesterday each day's new papers waited for the next day's run: 91 of 120 new papers sampled on 25 Nov
-# reached S3 exactly one day late. Nothing is skipped: the next run starts from the checkpoint minus a day, so a record
-# stamped today after this run is read tomorrow. Both rows are arXiv (export.arxiv.org/oai2 redirects to oaipmh).
-THROUGH_TODAY_ENDPOINTS = {"7d83c2b9fa41ed05341", "ca8f8d56758a80a4f86"}  # oaipmh.arxiv.org/oai, export.arxiv.org/oai2
 
 
 def s3_folder(endpoint):
@@ -1671,13 +1665,15 @@ def parse_date(date_str: str):
         raise argparse.ArgumentTypeError(f"Invalid date format: {date_str}. Use YYYY-MM-DD")
 
 
-def harvest_end_date(endpoint_id, explicit_end=None, now=None):
-    """The last day a run asks for ('until'): --end-date when given, else yesterday (UTC), or today for an endpoint in
-    THROUGH_TODAY_ENDPOINTS (oxjob #2747)."""
-    if explicit_end:
-        return explicit_end
-    today = (now or datetime.now(timezone.utc)).date()
-    return today if endpoint_id in THROUGH_TODAY_ENDPOINTS else today - timedelta(days=1)
+def harvest_end_date(explicit_end=None, now=None):
+    """The last day a run asks for ('until'): --end-date when given, else today (UTC).
+
+    It was yesterday, which cost every feed a day (oxjob #2747). arXiv announces at 01:00 UTC and stamps that
+    announcement's records with the same UTC date (2611.23085: announced 18 Nov 01:00 UTC, datestamp 2026-11-18), so
+    each day's new papers waited for the next day's run: 91 of 120 sampled reached S3 exactly a day late. A feed with
+    seconds granularity got 'until' = yesterday T00:00:00Z and so missed all of yesterday as well. Nothing is skipped:
+    the next run starts from the checkpoint minus a day, so a record stamped today after this run is read tomorrow."""
+    return explicit_end or (now or datetime.now(timezone.utc)).date()
 
 
 def format_oai_datestamp(d, date_format):
@@ -2077,7 +2073,7 @@ Examples:
         return
 
     # Determine date range
-    end_date = harvest_end_date(None, args.end_date)
+    end_date = harvest_end_date(args.end_date)
 
     if args.start_date:
         # Use specified start date for all endpoints
@@ -2118,7 +2114,7 @@ Examples:
                     pmh_url,
                     S3_BUCKET,
                     first_date,
-                    harvest_end_date(endpoint_id, args.end_date)
+                    end_date
                 )
                 futures[future] = (endpoint_id, pmh_url)
 

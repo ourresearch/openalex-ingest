@@ -269,17 +269,15 @@ if __name__ == "__main__":
 
 
 class HarvestEndDate(unittest.TestCase):
-    """oxjob #2747: arXiv is harvested through today; every other feed through yesterday; --end-date wins."""
+    """oxjob #2747: every feed is harvested through today (UTC); --end-date wins."""
     NOW = datetime(2026, 11, 30, 10, 0)
 
-    def test_arxiv_through_today(self):
-        for eid in R.THROUGH_TODAY_ENDPOINTS:
-            self.assertEqual(R.harvest_end_date(eid, None, self.NOW), date(2026, 11, 30))
-
-    def test_other_feeds_through_yesterday(self):
-        self.assertEqual(R.harvest_end_date("asswjsx35xuxkrfsyfwn", None, self.NOW), date(2026, 11, 29))
-        self.assertEqual(R.harvest_end_date(None, None, self.NOW), date(2026, 11, 29))
+    def test_through_today(self):
+        self.assertEqual(R.harvest_end_date(None, self.NOW), date(2026, 11, 30))
 
     def test_explicit_end_date_wins(self):
-        eid = next(iter(R.THROUGH_TODAY_ENDPOINTS))
-        self.assertEqual(R.harvest_end_date(eid, date(2026, 1, 15), self.NOW), date(2026, 1, 15))
+        self.assertEqual(R.harvest_end_date(date(2026, 1, 15), self.NOW), date(2026, 1, 15))
+
+    def test_until_formats(self):
+        self.assertEqual(R.format_oai_datestamp(date(2026, 11, 30), "YYYY-MM-DD"), "2026-11-30")
+        self.assertEqual(R.format_oai_datestamp(date(2026, 11, 30), "YYYY-MM-DDThh:mm:ssZ"), "2026-11-30T00:00:00Z")
