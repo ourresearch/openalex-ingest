@@ -210,6 +210,36 @@ class Fetch2Tests(unittest.TestCase):
                                  'language','date','description','doi_original'},
                          {'type','title','year','doi','journal_title','reviewed'})
 
+    def test_kaken_products_keep_other_language_values_and_every_identifier(self):
+        # the follow-up to #2632: title/author/journalTitle/publisher repeat with xml:lang, and doi/pmid/isbn repeat (KAKEN XML
+        # definition). The picked value keeps its key; the rest go to *_other / *_all as JSON strings, only when there is any.
+        xml='''<?xml version="1.0"?><results totalResults="1"><grantAward awardNumber="23000001">
+<summary xml:lang="en"><title>Research title</title></summary>
+<productList>
+<product id="P-1" type="journal_article" sequence="1">
+<title xml:lang="ja">日本語の題名</title><title xml:lang="en">English title</title>
+<author xml:lang="ja">山田 太郎</author><author xml:lang="en">Yamada T</author>
+<journalTitle xml:lang="ja">日本語誌</journalTitle><journalTitle xml:lang="en">Jpn J Ex</journalTitle>
+<doi>10.1000/one</doi><doi>10.1000/two</doi><pmid>111</pmid><pmid>222</pmid><year>2012</year></product>
+<product id="P-2" type="journal_article" sequence="2"><title>Only one title</title><author>Suzuki H</author>
+<doi>10.1000/three</doi><year>2013</year></product>
+</productList></grantAward></results>'''
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/'page.xml';p.write_text(xml,encoding='utf-8')
+            total,rows=kaken.parse_page(p)
+        a,b=json.loads(rows[0]['products_json'])
+        self.assertTrue(all(isinstance(v,str) for x in (a,b) for v in x.values()))   # still array<map<string,string>>
+        self.assertEqual((a['title'],a['authors'],a['journal_title'],a['doi'],a['pmid']),
+                         ('English title','Yamada T','Jpn J Ex','10.1000/one','111'))   # picked values unchanged
+        self.assertEqual(json.loads(a['title_other']),[{'lang':'ja','text':'日本語の題名'}])
+        self.assertEqual(json.loads(a['authors_other']),[{'lang':'ja','text':'山田 太郎'}])
+        self.assertEqual(json.loads(a['journal_title_other']),[{'lang':'ja','text':'日本語誌'}])
+        self.assertEqual(json.loads(a['doi_all']),['10.1000/one','10.1000/two'])
+        self.assertEqual(json.loads(a['pmid_all']),['111','222'])
+        self.assertEqual(a['product_id'],'P-1')
+        new={'title_other','authors_other','journal_title_other','publisher_other','doi_all','pmid_all','isbn_all','issn_all','naid_all'}
+        self.assertFalse(new & set(b))   # one value each: no new keys, so the object only grows where KAKEN has more
+
     def test_kaken_appid_never_reaches_a_log_record(self):
         secret='appid-'+os.urandom(8).hex()
         import logging

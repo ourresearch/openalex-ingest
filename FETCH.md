@@ -162,6 +162,11 @@ total_pages, publisher, isbn, language, date, description (「研究成果報告
 report (the parent report id(s): <project><year>jisseki, <project>seika, ...), product_id (KAKEN's PRODUCT-<n>), and doi_original
 (the DOI as typed, only when KAKEN left <doi> empty). Existing keys are unchanged. Measured on 63 grants: products_json +83%;
 the 2026-11-17 object is 1.62 GB, so expect ~2.6-3 GB on the dyno before upload.
+KAKEN's definition lets title, author, journalTitle and publisher repeat with an xml:lang, and doi, pmid, isbn, issn and naid
+repeat too; the keys above keep one (English first). Since oxjob #2014's follow-up, title_other, authors_other,
+journal_title_other and publisher_other keep the rest as a JSON list of {lang, text}, and doi_all, pmid_all, isbn_all,
+issn_all and naid_all keep every value as a JSON list when there is more than one. Each appears only when there is
+something to keep, so the object grows only where KAKEN holds a second language or identifier. All values stay strings.
 Paging: one OpenSearch query per start fiscal year (o1=1, s1=s2=FY, 1964..this year), 500 per page; KAKEN caps a query at
 200,000 results and the largest start year holds well under that. ~1,120,000 projects is ~2,300 pages at >= 1 s each.
 KAKEN_APPID (the CiNii Web API application id) lives in Heroku config only; the URL that carries it is never logged.

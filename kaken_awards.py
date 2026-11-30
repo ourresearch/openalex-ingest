@@ -54,6 +54,29 @@ def _lang_pick(elements, lang: str = "en") -> Optional[str]:
     text = (elements[0].text or "").strip()
     return text or None
 
+def _lang_others(elements, lang: str = "en") -> Optional[str]:
+    """Every value _lang_pick did not keep (the other language, or a second value), as a JSON list of {"lang", "text"}
+    in document order; None when there is none. A JSON string, so products_json stays array<map<string,string>>."""
+    picked = _lang_pick(elements, lang)
+    rest, kept = [], False
+    for el in elements or []:
+        text = (el.text or "").strip()
+        if not text:
+            continue
+        if text == picked and not kept:   # the value _lang_pick returned, once
+            kept = True
+            continue
+        rest.append({"lang": el.get("{http://www.w3.org/XML/1998/namespace}lang"), "text": text})
+    return json.dumps(rest, ensure_ascii=False) if rest else None
+
+
+def _all_values(elements) -> Optional[str]:
+    """All values of a repeatable identifier (doi, pmid, isbn, ...), as a JSON list, when there is more than one."""
+    values = [(el.text or "").strip() for el in elements or []]
+    values = [v for v in values if v]
+    return json.dumps(values, ensure_ascii=False) if len(values) > 1 else None
+
+
 def _txt(parent, path: str) -> Optional[str]:
     el = parent.find(path)
     if el is not None and el.text and el.text.strip():
@@ -296,6 +319,18 @@ def parse_grant_award(ga) -> Optional[dict]:
             "date": _txt(p, "date"),
             # e.g. 「研究成果報告書概要(欧文)」より: the line comes from the English summary (often a translated title)
             "description": _txt(p, "description"),
+            # KAKEN's definition lets title, author, journalTitle and publisher repeat with a language tag, and doi, pmid,
+            # isbn, issn and naid repeat too. The keys above keep one; these keep the rest (only when there is any), so a
+            # Japanese title or second DOI can still be matched.
+            "title_other": _lang_others(p.findall("title")),
+            "authors_other": _lang_others(p.findall("author")),
+            "journal_title_other": _lang_others(p.findall("journalTitle")),
+            "publisher_other": _lang_others(p.findall("publisher")),
+            "doi_all": _all_values(p.findall("doi")),
+            "pmid_all": _all_values(p.findall("pmid")),
+            "isbn_all": _all_values(p.findall("isbn")),
+            "issn_all": _all_values(p.findall("issn")),
+            "naid_all": _all_values(p.findall("naid")),
         }
         if not doi:
             # KAKEN leaves <doi> empty when it could not normalise what the grantee typed
