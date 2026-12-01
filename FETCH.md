@@ -216,6 +216,23 @@ Schedule (after the first manual run is checked and walden reads the prefix):
 Rollback: delete the Scheduler entry, revert the commit, and delete the dated objects under awards/rcn_project_bank/
   only after walden's Awards job no longer reads that prefix (an empty prefix makes the job skip RCN and fail).
 
+Illinois Campus Research Board (University of Illinois Urbana-Champaign's internal research awards; oxjob #2628).
+Run: python -m uiuc_research_board_awards. --scheduled runs on UTC day 1 only. No key needed.
+UIUC_RESEARCH_BOARD_AWARDS_S3_PREFIX accepts only s3://openalex-ingest/awards/uiuc_research_board/. A new source: no older file.
+Reads the public API behind crb.research.illinois.edu/past-awards: GET .../API/GetPastRBAwards.aspx?FY=All (the years it
+lists), then ?FY=<year> once per listed year, 10 s apart (crb.research.illinois.edu's robots.txt: Crawl-delay 10).
+Every field kept as published (LogID, FY, PI, Title, AwardedBeckman, SubCommittee, College, Department, Abstract, FinalReport),
+plus the request URL and the read time: 12 strings, sorted by LogID. The list's Abstract and FinalReport are always null; the
+page reads them per award with ?LogID= (one call per award), which this module does not make.
+Refuses the upload on: a year list with a gap or without FY2014; changed award fields; an award whose FY is not the year
+asked for; a LogID not RB + 5 digits, or repeated; a blank title or PI; a listed year other than the newest with no awards;
+under 1,300 awards. The per-year counts go in the footer (openalex.funder_total).
+Measured 2026-11-30 (local harness, no upload): FY2014-FY2027 listed, 1,365 awards (FY2027: 40 so far), 15 GETs, ~2.5 min.
+Schedule (after the first manual run is checked and walden reads the prefix):
+  Research Board: `0 20 1 * *`  python -m uiuc_research_board_awards --scheduled   (full fetch on day 1)
+Rollback: delete the Scheduler entry, revert the commit, and delete the dated objects under awards/uiuc_research_board/
+  only after walden's Awards job no longer reads that prefix (an empty prefix makes the job skip the source and fail).
+
 USAspending prime awards (grants and cooperative agreements) for 11 walden rows: DOD, DOE, NASA, USDA, EPA, USAID,
 CDC, AHRQ, NOAA, NIST and DOE Office of Science. Replaces the 11 laptop scripts (walden scripts/local/<agency>_to_s3.py).
 Run: python -m usaspending_awards (all 11; a failed row does not stop the others; exit nonzero names the failed rows).

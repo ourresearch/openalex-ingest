@@ -302,6 +302,12 @@ RCN_SCHEMA = pa.schema([(name, pa.string()) for name in (
     'primary_organization', 'project_id', 'project_summary', 'source', 'source_list_url', 'source_record_id',
     'start_date', 'start_year', 'teaser', 'total_funding', 'years_active_json')])
 
+# Illinois Campus Research Board (uiuc_research_board_awards.py): every field of the Research Board API's award list as
+# published (LogID ... FinalReport), then where and when it was read; all strings.
+UIUC_RESEARCH_BOARD_SCHEMA = pa.schema([(name, pa.string()) for name in (
+    'log_id', 'fiscal_year', 'pi', 'title', 'awarded_beckman', 'sub_committee', 'college', 'department', 'abstract',
+    'final_report', 'source_url', 'downloaded_at')])
+
 # USAspending (usaspending_awards.py): one award per FAIN, its latest prime transaction from the Award Data Archive;
 # the columns walden's ten USAspending mappings read plus the recipient UEI, all strings (as the laptop scripts read them).
 USASPENDING_SCHEMA = pa.schema([
