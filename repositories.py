@@ -732,6 +732,7 @@ class EndpointHarvester:
         switch_at = (None if first_harvest or piece or self.state.id in NVA_SEARCH_ENDPOINTS
                      else time() + PIECE_AFTER_SECONDS)
         iterated_before = self.metrics.record_count
+        self.metrics.total_records = None  # a piece's completeListSize, never the previous piece's
         if not first_harvest:
             args['from'] = format_oai_datestamp(first, self.date_format)
             args['until'] = format_oai_datestamp(last, self.date_format)
