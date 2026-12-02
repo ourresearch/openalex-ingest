@@ -49,7 +49,7 @@ class FakeSickle:
 def run(endpoint_id, records, sickle):
     state = SimpleNamespace(id=endpoint_id, pmh_url="https://oai.example.org/oai.php", pmh_set=None,
                             metadata_prefix="oai_dc", most_recent_date_harvested=datetime(2016, 9, 30),
-                            fetch_via_zyte=False, error=None)
+                            fetch_via_zyte=False, error=None, harvest_in_pieces=False)
     saved = []
 
     def save_batch(self, s3_client, s3_bucket, batch_number, recs, date_key, folder=None):

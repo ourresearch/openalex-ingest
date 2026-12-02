@@ -38,6 +38,11 @@ The harvester now uses these columns to track endpoint health:
   - last_response_time: Response time in seconds
   - last_error_message: Error details if harvest failed
 
+LONG WALKS (oxjob #2380/#2627):
+A walk still going after PIECE_AFTER_SECONDS (3 h) is walked again from its start one hour at a time (one day for
+feeds that date records by day), saving the checkpoint after each piece. harvest_in_pieces marks such a walk as
+under way, so a run cut by the dyno restart is resumed exactly where it stopped. Cleared when a walk reaches its end.
+
 PARALLELIZATION:
 - Uses ThreadPoolExecutor with 100 concurrent workers; a plain 403 paces the host and gets one retry;
   Cloudflare challenges switch the endpoint to Zyte (oxjob #1425)
@@ -226,6 +231,15 @@ class FirstHarvestDeadline(Exception):
     """A first harvest hit FIRST_HARVEST_DEADLINE_SECONDS; recorded as 'first_harvest_timeout'."""
 
 
+# A walk still going after this long starts its window again in pieces (walk_in_pieces). On 1 Dec 2026 the slowest
+# walk of the daily run that finished took 2.4 h (sciencepress.mnhn.fr, 8,570 s); LA Referencia's never finished.
+PIECE_AFTER_SECONDS = 3 * 3600
+
+
+class WalkTooLong(Exception):
+    """A walk passed PIECE_AFTER_SECONDS; harvest() walks the window again in pieces."""
+
+
 # Shared boto3 S3 client. boto3 clients are thread-safe and expensive to
 # construct (event handlers, parsers, credential resolution), so we reuse
 # one across all endpoint harvests instead of allocating per-harvest.
@@ -290,6 +304,9 @@ class Endpoint(Base):
     last_error_message = Column(Text)     # details if failed
     last_record_count = Column(BigInteger)  # records retrieved in the attempt stamped by last_health_check (partial on failure); oxjob #804
     fetch_via_zyte = Column(Boolean)      # OAI requests go through the Zyte API (Cloudflare challenge on the direct path); oxjob #1425
+    # A walk too long for one run is under way in pieces: the next run resumes exactly at most_recent_date_harvested
+    # and keeps walking in pieces; cleared when a walk reaches its end (walk_in_pieces; oxjob #2380/#2627)
+    harvest_in_pieces = Column(Boolean)
 
     def __init__(self, **kwargs):
         super(self.__class__, self).__init__(**kwargs)
@@ -561,13 +578,10 @@ class EndpointHarvester:
 
     def harvest(self, s3_bucket, first=None, last=None):
         """
-        Harvest records from the endpoint over the given date range.
-        Assumes that first and last are already bounded (e.g., 1–5 days),
-        and does NOT update any state. first=None means a first harvest:
-        no 'from' is sent, so the feed returns everything up to last.
+        Harvest records from the endpoint over the given date range. first=None means a first harvest:
+        no 'from' is sent, so the feed returns everything up to last. An endpoint flagged harvest_in_pieces,
+        or a walk still going after PIECE_AFTER_SECONDS, is walked in pieces (walk_in_pieces).
         """
-        if isinstance(first, datetime):
-            first = first.date()
         if isinstance(last, datetime):
             last = last.date()
 
@@ -576,14 +590,53 @@ class EndpointHarvester:
         try:
             self.metrics.start()
             with self._get_s3_client() as s3_client:
-                self.call_pmh_endpoint(
-                    s3_client=s3_client,
-                    s3_bucket=s3_bucket,
-                    first=first,
-                    last=last
-                )
+                if first is not None and self.state.harvest_in_pieces and self.state.id not in NVA_SEARCH_ENDPOINTS:
+                    self.walk_in_pieces(s3_client, s3_bucket, first, last)
+                    return
+                if isinstance(first, datetime):
+                    first = first.date()
+                try:
+                    self.call_pmh_endpoint(s3_client=s3_client, s3_bucket=s3_bucket, first=first, last=last)
+                except WalkTooLong as e:
+                    self.logger.warning(f"{e}: walking {self.state.pmh_url} again from {first} in pieces")
+                    self.walk_in_pieces(s3_client, s3_bucket, first, last)
         finally:
             self.metrics.stop()
+
+    def walk_in_pieces(self, s3_client, s3_bucket, start, last):
+        """Walk from `start` to the end of `last` (or now) one hour at a time, or one day when the feed dates records
+        by day, oldest first, saving the end of each finished piece as the checkpoint (it never moves back). A run that
+        is cut (Heroku restarts the dyno about daily) loses at most the piece it was in; harvest_in_pieces stays set, so
+        the next run resumes exactly there instead of a day earlier, and is cleared when a walk reaches its end.
+        oxjob #2380/#2627: LA Referencia listed 5 Oct - 2 Dec 2026 (3.18M records, 2.87M stamped 24 Nov) in no date
+        order, so no checkpoint could be saved mid-walk (#2111), and each daily run was cut after ~1M records and
+        started again from 5 Oct. Its largest hour holds 297K records, a few hours' walk."""
+        hourly = 'T' in self.date_format
+        step = timedelta(hours=1) if hourly else timedelta(days=1)
+        if not isinstance(start, datetime):
+            start = datetime(start.year, start.month, start.day)
+        start = start.replace(minute=0, second=0, microsecond=0, **({} if hourly else {'hour': 0}))
+        end = min(datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0),
+                  datetime(last.year, last.month, last.day) + timedelta(days=1))
+        if not self.state.harvest_in_pieces:
+            self.state.harvest_in_pieces = True
+            self._save_state()
+        self.logger.info(f"Walking {self.state.pmh_url} from {start} to {end} in {'hourly' if hourly else 'daily'} pieces")
+        piece_start = start
+        while piece_start < end:
+            piece_end = min(piece_start + step, end)
+            self.call_pmh_endpoint(s3_client, s3_bucket, piece_start, piece_end - timedelta(seconds=1), piece=True)
+            if not self.state.most_recent_date_harvested or piece_end > self.state.most_recent_date_harvested:
+                self.state.most_recent_date_harvested = piece_end
+            self._save_state()
+            piece_start = piece_end
+        self.state.harvest_in_pieces = False
+        self._save_state()
+        self.logger.info(f"Checkpoint: {self.state.most_recent_date_harvested} complete (walked in pieces)")
+
+    def _save_state(self):
+        self.db.merge(self.state)
+        self.db.commit()
 
     CARRYOVER_TRIES = 3          # GetRecord attempts per suspect record (oxjob #2662)
     CARRYOVER_BACKOFF_S = 2.0    # wait before retry n: 2 s, 4 s
@@ -648,7 +701,9 @@ class EndpointHarvester:
                     continue
                 raise
 
-    def call_pmh_endpoint(self, s3_client, s3_bucket, first, last):
+    def call_pmh_endpoint(self, s3_client, s3_bucket, first, last, piece=False):
+        """piece=True: one piece of walk_in_pieces, which saves the checkpoint itself; this call saves none, never
+        walks undated, and is never switched to pieces."""
         args = {
             'metadataPrefix': self.state.metadata_prefix,
         }
@@ -674,6 +729,9 @@ class EndpointHarvester:
         max_date_key = None
         min_date_key = None
         deadline = time() + FIRST_HARVEST_DEADLINE_SECONDS if first_harvest else None
+        switch_at = (None if first_harvest or piece or self.state.id in NVA_SEARCH_ENDPOINTS
+                     else time() + PIECE_AFTER_SECONDS)
+        iterated_before = self.metrics.record_count
         if not first_harvest:
             args['from'] = format_oai_datestamp(first, self.date_format)
             args['until'] = format_oai_datestamp(last, self.date_format)
@@ -697,7 +755,7 @@ class EndpointHarvester:
         # empty <datestamp>, and every run that reached it died ("argument of type 'NoneType' is not
         # iterable"), every other day in Nov 2026.
         undated = []
-        undated_key = (last or datetime.now(timezone.utc).date()).isoformat()
+        undated_key = (last.date() if isinstance(last, datetime) else last or datetime.now(timezone.utc).date()).isoformat()
         keep_from, skipped_old = None, 0  # set when the server refuses date filters (oxjob #2626)
 
         try:
@@ -717,7 +775,7 @@ class EndpointHarvester:
                     # same list undated. Walk it undated, keep records dated from 'first' on, and checkpoint only when
                     # the walk completes (an undated walk is in no date order).
                     no_dates = {k: v for k, v in args.items() if k not in ('from', 'until')}
-                    if first_harvest or not self._answers_without_dates(my_sickle, no_dates):
+                    if first_harvest or piece or not self._answers_without_dates(my_sickle, no_dates):
                         raise
                     self.logger.warning(f"{self.state.pmh_url} refuses date filters: walking it undated, "
                                         f"keeping records dated {first} or later")
@@ -792,7 +850,7 @@ class EndpointHarvester:
                     batch_counters.pop(current_date_processing, None)
 
                     checkpoint_dt = parse_datestamp(current_date_processing)
-                    if in_order and not first_harvest and (not self.state.most_recent_date_harvested or checkpoint_dt > self.state.most_recent_date_harvested):
+                    if in_order and not first_harvest and not piece and (not self.state.most_recent_date_harvested or checkpoint_dt > self.state.most_recent_date_harvested):
                         self.state.most_recent_date_harvested = checkpoint_dt
                         self.db.merge(self.state)
                         self.db.commit()
@@ -830,6 +888,9 @@ class EndpointHarvester:
                 # it from writing a checkpoint.
                 if deadline is not None and time() > deadline:
                     raise FirstHarvestDeadline("deadline reached between records")
+                if switch_at is not None and not keep_from and time() > switch_at:
+                    raise WalkTooLong(f"Walk still going after {PIECE_AFTER_SECONDS // 3600} h "
+                                      f"({self.metrics.record_count - iterated_before} records)")
 
             # Final cleanup -- sweep EVERY bucket still open, not just the current date.
             # The `!=` flush above should leave at most one, but an early break or a future
@@ -846,8 +907,9 @@ class EndpointHarvester:
                 self.save_batch(s3_client, s3_bucket, 1, undated, undated_key)
                 self.logger.warning(f"Saved {len(undated)} record(s) with no datestamp under {undated_key}")
 
+            iterated = self.metrics.record_count - iterated_before  # this call's; metrics count a walk's pieces together
             if keep_from:
-                self.logger.info(f"Undated walk: kept {self.metrics.record_count}, skipped {skipped_old} dated before {keep_from}")
+                self.logger.info(f"Undated walk: kept {iterated}, skipped {skipped_old} dated before {keep_from}")
             if self.carryover_refetched or self.carryover_failed:
                 self.logger.info(f"Carry-over check: {self.carryover_refetched} records fetched again with GetRecord, "
                                  f"{self.carryover_failed} failed (kept as listed) for {self.state.pmh_url}")
@@ -859,13 +921,13 @@ class EndpointHarvester:
             accounted = records_saved + records_set_aside
             if records_set_aside:
                 self.logger.warning(
-                    f"Oversize: set aside {records_set_aside} of {self.metrics.record_count} records "
+                    f"Oversize: set aside {records_set_aside} of {iterated} records "
                     f"(> {self.max_record_bytes:,} bytes of XML each) under "
                     f"s3://{s3_bucket}/{OVERSIZE_S3_FOLDER}/{self.state.id}/ for {self.state.pmh_url}")
-            if accounted != self.metrics.record_count:
+            if accounted != iterated:
                 self.logger.warning(
-                    f"Record loss: iterated {self.metrics.record_count}, saved {records_saved}, set aside "
-                    f"{records_set_aside} ({self.metrics.record_count - accounted} unsaved) for {self.state.pmh_url}")
+                    f"Record loss: iterated {iterated}, saved {records_saved}, set aside "
+                    f"{records_set_aside} ({iterated - accounted} unsaved) for {self.state.pmh_url}")
             if self.metrics.total_records and accounted < self.metrics.total_records:
                 self.logger.warning(
                     f"Short harvest: feed advertised {self.metrics.total_records}, "
@@ -879,7 +941,7 @@ class EndpointHarvester:
                 final_date = current_date_processing
             else:
                 final_date = last.isoformat()
-            if final_date:
+            if final_date and not piece:
                 checkpoint_dt = parse_datestamp(final_date)
                 if not self.state.most_recent_date_harvested or checkpoint_dt > self.state.most_recent_date_harvested:
                     self.state.most_recent_date_harvested = checkpoint_dt
@@ -891,7 +953,8 @@ class EndpointHarvester:
             self.logger.info(f"No records found for {self.state.pmh_url} with args {args}")
 
         except Exception as e:
-            self.state.error = f"Error harvesting records: {str(e)}"
+            if not isinstance(e, WalkTooLong):
+                self.state.error = f"Error harvesting records: {str(e)}"
 
             # Save partial progress before raising
             # This ensures we don't re-harvest dates we've already completed
@@ -908,7 +971,9 @@ class EndpointHarvester:
                     self.save_batch(s3_client, s3_bucket, 1, undated, undated_key)
                     self.logger.info(f"Saved {len(undated)} record(s) with no datestamp before error")
 
-                if not first_harvest and not in_order:
+                if piece:
+                    pass  # walk_in_pieces leaves the checkpoint at the end of the last finished piece
+                elif not first_harvest and not in_order:
                     # The walk stepped back in date, so records older than any checkpoint written
                     # this run may still be unread: put it back where this run found it (oxjob #2111).
                     # A None start (a manual --start-date run on a never-checkpointed endpoint) is left
@@ -1676,6 +1741,15 @@ def harvest_end_date(explicit_end=None, now=None):
     return explicit_end or (now or datetime.now(timezone.utc)).date()
 
 
+def run_start(checkpoint, in_pieces=False):
+    """Where a run without --start-date starts: a day before the checkpoint's date, so records stamped late or indexed
+    late are read again; exactly at the checkpoint while a walk is under way in pieces (the day before can hold more
+    than a run can walk again: LA Referencia's 24 Nov 2026 held 2.87M records). None: a first harvest."""
+    if checkpoint is None:
+        return None
+    return checkpoint if in_pieces else checkpoint.date() - timedelta(days=1)
+
+
 def format_oai_datestamp(d, date_format):
     """Format a from/until value. strftime('%Y') is not zero-padded on Linux for
     years < 1000, and DSpace 7 endpoints advertise earliestDatestamp years like
@@ -2055,17 +2129,17 @@ Examples:
             logger.error(f"No endpoint found with ID: {args.endpoint_id}")
             return
         # Extract data we need, then let the ORM object go
-        endpoint_data = [(endpoint.id, endpoint.pmh_url, endpoint.most_recent_date_harvested)]
+        endpoint_data = [(endpoint.id, endpoint.pmh_url, endpoint.most_recent_date_harvested, endpoint.harvest_in_pieces)]
         logger.info(f"Harvesting single endpoint: {endpoint.pmh_url}")
     elif args.all_endpoints:
         statuses = [x.strip() for x in args.health_status.split(',')] if args.health_status else None
         endpoints = StateManager.get_all_harvestable_endpoints(db, statuses)
-        endpoint_data = [(e.id, e.pmh_url, e.most_recent_date_harvested) for e in endpoints]
+        endpoint_data = [(e.id, e.pmh_url, e.most_recent_date_harvested, e.harvest_in_pieces) for e in endpoints]
         logger.info(f"Found {len(endpoint_data)} harvestable endpoints" + (f" with status in {statuses}" if statuses else ""))
     else:
         # Default to all endpoints
         endpoints = StateManager.get_all_harvestable_endpoints(db)
-        endpoint_data = [(e.id, e.pmh_url, e.most_recent_date_harvested) for e in endpoints]
+        endpoint_data = [(e.id, e.pmh_url, e.most_recent_date_harvested, e.harvest_in_pieces) for e in endpoints]
         logger.info(f"Found {len(endpoint_data)} harvestable endpoints (use --all-endpoints to suppress this message)")
 
     if not endpoint_data:
@@ -2080,7 +2154,7 @@ Examples:
         start_date = args.start_date
 
         # Extract just (id, url) for harvest_all_endpoints
-        harvest_data = [(eid, url) for eid, url, _ in endpoint_data]
+        harvest_data = [(eid, url) for eid, url, *_ in endpoint_data]
 
         # Harvest all endpoints in parallel
         stats = harvest_all_endpoints(
@@ -2100,12 +2174,9 @@ Examples:
             futures = {}
             first_dates = {}
 
-            for endpoint_id, pmh_url, most_recent in endpoint_data:
-                if most_recent:
-                    first_date = most_recent.date() - timedelta(days=1)
-                else:
-                    # Never checkpointed: first harvest, no 'from' (see call_pmh_endpoint)
-                    first_date = None
+            for endpoint_id, pmh_url, most_recent, in_pieces in endpoint_data:
+                # None when never checkpointed: a first harvest, no 'from' (see call_pmh_endpoint)
+                first_date = run_start(most_recent, in_pieces)
                 first_dates[endpoint_id] = first_date
 
                 future = executor.submit(

@@ -48,7 +48,7 @@ def run(feed, checkpoint, first=date(2026, 11, 5), last=date(2026, 11, 8)):
     """Harvest `feed` from a state checkpointed at `checkpoint`; return (final checkpoint, saved ids, error)."""
     state = SimpleNamespace(id="test-endpoint", pmh_url="https://example.org/oai", pmh_set=None,
                             metadata_prefix="oai_dc", most_recent_date_harvested=checkpoint,
-                            fetch_via_zyte=False, error=None)
+                            fetch_via_zyte=False, error=None, harvest_in_pieces=False)
     saved = []
 
     def save_batch(self, s3_client, s3_bucket, batch_number, records, date_key, folder=None):
@@ -191,7 +191,7 @@ def run_refusing_dates(feed, checkpoint, answers_undated=True, first=date(2026, 
     """Like run(), on a server that answers 500 to any request carrying 'from' (oxjob #2626)."""
     state = SimpleNamespace(id="test-endpoint", pmh_url="https://example.org/oai", pmh_set=None,
                             metadata_prefix="oai_dc", most_recent_date_harvested=checkpoint,
-                            fetch_via_zyte=False, error=None)
+                            fetch_via_zyte=False, error=None, harvest_in_pieces=False)
     saved, calls = [], []
 
     def request(self, sickle, **kw):
@@ -244,7 +244,7 @@ class RefusesDateFilters(unittest.TestCase):
         feed = FakeFeed(WHOLE_FEED)
         with patch.object(R.EndpointHarvester, "_answers_without_dates", lambda self, sickle, params: True):
             state = SimpleNamespace(id="t", pmh_url="https://example.org/oai", pmh_set=None, metadata_prefix="oai_dc",
-                                    most_recent_date_harvested=START, fetch_via_zyte=False, error=None)
+                                    most_recent_date_harvested=START, fetch_via_zyte=False, error=None, harvest_in_pieces=False)
 
             def request(self, sickle, **kw):
                 if 'from' in kw:
