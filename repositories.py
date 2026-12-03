@@ -137,12 +137,15 @@ USER_AGENT = 'OpenAlex/1.0 (+https://help.openalex.org/how-to/repositories/; mai
 DATE_REFUSAL_ERRORS = (requests.exceptions.HTTPError, oaiexceptions.BadArgument)
 SLOW_HOST_INTERVAL = 3.0
 SLOW_HOST_MAX_INTERVAL = 15.0
-# Hosts that publish a Crawl-delay for our user agent: seconds between our requests to the host, one harvest at a time.
-# A piecewise walk of such a host goes by 30 days, not by hour: an empty piece costs a whole interval.
+# Hosts we must go easy on: host -> (seconds between our requests, piece of a piecewise walk), one harvest at a time.
+# A paced walk goes by its host's piece, not by hour: an empty piece costs a whole interval.
 PACED_HOSTS = {
     # https://oai.tudelft.nl/robots.txt: "User-agent: * ... Crawl-delay: 20" (3 Dec 2026, oxjob #2380). It serves 20 records a
     # page in ~8 s; nine streams at once drew 503s.
-    'oai.tudelft.nl': 20.0,
+    'oai.tudelft.nl': (20.0, timedelta(days=30)),
+    # Theseus (DSpace 7) went down under ~45 list requests a minute on 3 Dec 2026 and rebuilt its OAI index (oxjob #2380). It
+    # stamped all 358K records between 28 Aug and 3 Dec 2026, up to ~30K on one day, so it goes by day: a page of 100 in ~2 s.
+    'www.theseus.fi': (5.0, timedelta(days=1)),
 }
 RETRY_BLOCKED_WORKERS = 0
 # Cloudflare serves a managed challenge (cf-mitigated: challenge) to the harvester on ~709 endpoints /
@@ -427,7 +430,8 @@ class HostRateLimiter:
         self._semaphores = defaultdict(lambda: threading.Semaphore(self.max_per_host),
                                        {host: threading.Semaphore(1) for host in PACED_HOSTS})
         self._lock = threading.Lock()
-        self._slow = dict(PACED_HOSTS)  # host -> seconds between requests: its Crawl-delay, or once it has answered 403
+        # host -> seconds between requests: its PACED_HOSTS pace, or once it has answered 403
+        self._slow = {host: seconds for host, (seconds, _) in PACED_HOSTS.items()}
         self._next_slot = {}   # host -> epoch seconds when the next paced request may start
         self._pace_locks = defaultdict(threading.Lock)
 
@@ -440,7 +444,7 @@ class HostRateLimiter:
         host = self._host(url)
         with self._lock:
             current = self._slow.get(host)
-            cap = max(SLOW_HOST_MAX_INTERVAL, 2 * PACED_HOSTS.get(host, 0))
+            cap = max(SLOW_HOST_MAX_INTERVAL, 2 * PACED_HOSTS.get(host, (0, None))[0])
             new = min(max(interval, current * 2), cap) if current else interval
             self._slow[host] = new
             return new
@@ -624,9 +628,9 @@ class EndpointHarvester:
         oxjob #2380/#2627: LA Referencia listed 5 Oct - 2 Dec 2026 (3.18M records, 2.87M stamped 24 Nov) in no date
         order, so no checkpoint could be saved mid-walk (#2111), and each daily run was cut after ~1M records and
         started again from 5 Oct. Its largest hour holds 297K records, a few hours' walk."""
-        paced = urlparse(self.state.pmh_url).hostname in PACED_HOSTS
+        paced = PACED_HOSTS.get(urlparse(self.state.pmh_url).hostname)
         hourly = 'T' in self.date_format and not paced
-        step = timedelta(days=30) if paced else timedelta(hours=1) if hourly else timedelta(days=1)
+        step = paced[1] if paced else timedelta(hours=1) if hourly else timedelta(days=1)
         if not isinstance(start, datetime):
             start = datetime(start.year, start.month, start.day)
         start = start.replace(minute=0, second=0, microsecond=0, **({} if hourly else {'hour': 0}))
