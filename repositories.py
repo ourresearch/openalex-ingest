@@ -1194,6 +1194,29 @@ class EndpointHarvester:
 # =============================================================================
 
 class MyOAIItemIterator(OAIItemIterator):
+    _seen = 0  # records on the pages read so far
+
+    def _next_response(self):
+        """A list that answers noRecordsMatch on a resumption token before it has given the completeListSize it advertised
+        was lost part-way (Theseus did at 276,500 of 358,280 while rebuilding its OAI index, 3 Dec 2026, oxjob #2380), and
+        call_pmh_endpoint would read it as the end. Paced hosts raise; other hosts log a warning and keep the old reading.
+        shortcut: warn-only elsewhere until the logs show how many hosts end a whole list this way; then raise everywhere."""
+        token = self.resumption_token
+        if token is not None:
+            self._seen += len(self.oai_response.xml.findall('.//' + self.sickle.oai_namespace + self.element))
+        try:
+            super()._next_response()
+        except NoRecordsMatch:
+            size = token and token.complete_list_size
+            if not (size and str(size).isdigit() and self._seen < int(size)):
+                raise
+            host = urlparse(self.sickle.endpoint).hostname
+            msg = f"{host}: noRecordsMatch on a resumption token after {self._seen} of {size} listed records (lost list)"
+            if host in PACED_HOSTS:
+                raise ConnectionError(msg) from None
+            logging.getLogger("harvester.lost_list").warning(msg + "; read as the end (oxjob #2380)")
+            raise
+
     def _get_resumption_token(self):
         resumption_token_element = self.oai_response.xml.find(
             './/' + self.sickle.oai_namespace + 'resumptionToken')

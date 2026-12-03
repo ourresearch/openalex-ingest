@@ -115,6 +115,48 @@ class LostTokens(unittest.TestCase):
             walk(FakeDelft([]))
 
 
+class LostList(unittest.TestCase):
+    """A list that answers noRecordsMatch on a token before giving its completeListSize (Theseus, 3 Dec 2026)."""
+
+    @staticmethod
+    def _walk(host, size, pages):
+        class Server:
+            calls = 0
+
+            def get(self, method, url, **kw):
+                Server.calls += 1
+                n = Server.calls
+                if n <= pages:
+                    body = (f"<ListRecords><record><header><identifier>id{n}</identifier><datestamp>2026-11-0{n}T00:00:00Z"
+                            f"</datestamp></header><metadata><dc><title>T</title></dc></metadata></record>"
+                            f'<resumptionToken completeListSize="{size}" cursor="{n - 1}">t{n}</resumptionToken></ListRecords>')
+                else:
+                    body = '<error code="noRecordsMatch">No matches for the query</error>'
+                r = R.requests.Response()
+                r.status_code, r.url = 200, url
+                r._content = (f'<?xml version="1.0"?><OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/">'
+                              f'<request verb="ListRecords"/>{body}</OAI-PMH>').encode()
+                return r
+        with patch.object(R, "_tls_tolerant_request", Server().get), patch.object(R, "host_rate_limiter", R.HostRateLimiter()), \
+                patch.object(R, "sleep", lambda s: None):
+            R.host_rate_limiter._slow = {}
+            sickle = R._get_my_sickle(f"https://{host}/server/oai/request")
+            sickle.max_retries = 1
+            return [r.header.identifier for r in sickle.ListRecords(metadataPrefix="oai_dc")]
+
+    def test_paced_host_raises(self):
+        with self.assertRaises(ConnectionError):
+            self._walk("www.theseus.fi", 5, 2)
+
+    def test_other_host_warns_and_keeps_the_old_reading(self):
+        with self.assertLogs("harvester.lost_list", "WARNING"), self.assertRaises(R.NoRecordsMatch):
+            self._walk("repo.example.org", 5, 2)
+
+    def test_a_list_that_gave_everything_ends_as_before(self):
+        with self.assertRaises(R.NoRecordsMatch):
+            self._walk("www.theseus.fi", 2, 2)
+
+
 class Pacing(unittest.TestCase):
     def test_interval_holds_after_a_403_and_one_harvest_at_a_time(self):
         limiter = R.HostRateLimiter()
