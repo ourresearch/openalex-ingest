@@ -78,17 +78,40 @@ class LostTokens(unittest.TestCase):
         server, got = self.check(100, lose_pages=(2,))
         self.assertIn("until", server.calls[3])
 
+    def test_repeated_loss_inside_one_datestamp_raises(self):
+        for lose in ((2, 5), (1, 3)):
+            with self.subTest(lose=lose), self.assertRaises(R.requests.exceptions.ConnectionError):
+                walk(FakeDelft(records(100, same_second=True), lose))
+
+    def test_an_ignored_until_raises(self):
+        server = FakeDelft(records(100), lose_pages=(2,))
+        get = server.get
+        server.get = lambda m, url, **kw: get(m, url.replace("&until=", "&ignored="), **kw)
+        with self.assertRaises(R.requests.exceptions.ConnectionError):
+            walk(server)
+
+    def test_a_changed_page_size_raises(self):
+        with patch.dict(R.EMPTY_404_HOSTS, {"oai.tudelft.nl": 50}), self.assertRaises(R.requests.exceptions.ConnectionError):
+            walk(FakeDelft(records(100)))
+
+    def test_self_closing_empty_list(self):
+        self.assertTrue(R.EMPTY_OAI_LIST_RE.search(b'<OAI-PMH xmlns="x"><request/><ListRecords/></OAI-PMH>'))
+
     def test_two_lost_tokens(self):
         self.check(200, lose_pages=(2, 6))
 
     def test_many_records_of_one_second(self):
-        self.check(100, lose_pages=(2,), same_second=True)
+        self.check(95, lose_pages=(2,), same_second=True)
+
+    def test_an_exact_multiple_of_a_page_in_one_second_raises(self):
+        with self.assertRaises(R.requests.exceptions.ConnectionError):  # the named shortcut: the end can't be told from a lost token
+            walk(FakeDelft(records(100, same_second=True)))
 
     def test_an_empty_window_gives_nothing(self):
         self.assertEqual(walk(FakeDelft(records(5)), **{"from": "2030-01-01T00:00:00Z"}), [])
 
     def test_other_hosts_still_fail_on_404(self):
-        with self.assertRaises(R.requests.exceptions.HTTPError), patch.object(R, "EMPTY_404_HOSTS", set()):
+        with self.assertRaises(R.requests.exceptions.HTTPError), patch.object(R, "EMPTY_404_HOSTS", {}):
             walk(FakeDelft([]))
 
 
@@ -96,28 +119,29 @@ class Pacing(unittest.TestCase):
     def test_interval_holds_after_a_403_and_one_harvest_at_a_time(self):
         limiter = R.HostRateLimiter()
         self.assertEqual(limiter._slow["oai.tudelft.nl"], 20.0)
-        self.assertEqual(limiter.mark_slow(URL), 20.0)
+        self.assertEqual([limiter.mark_slow(URL), limiter.mark_slow(URL)], [40.0, 40.0])
         sem = limiter.get_semaphore(URL)
         self.assertTrue(sem.acquire(blocking=False))
         self.assertFalse(sem.acquire(blocking=False))
         self.assertEqual(limiter.mark_slow("https://example.org/oai"), R.SLOW_HOST_INTERVAL)
         self.assertEqual(limiter.mark_slow("https://example.org/oai"), 2 * R.SLOW_HOST_INTERVAL)
 
-    def test_pieces_go_by_day(self):
+    def test_pieces_go_by_30_days(self):
         from types import SimpleNamespace
         from test_harvest_checkpoint import FakeDb
         server = FakeServer([("a", "2026-11-21T05:00:00Z"), ("b", "2026-11-20T23:59:59Z")])
         state = SimpleNamespace(id="t", pmh_url=URL, pmh_set="thesis", metadata_prefix="oai_dc", harvest_in_pieces=True,
-                                most_recent_date_harvested=datetime(2026, 11, 20), fetch_via_zyte=False, error=None)
+                                most_recent_date_harvested=datetime(2026, 9, 1), fetch_via_zyte=False, error=None)
         saved = []
         with patch.object(R.EndpointHarvester, "detect_date_format", lambda self: SECONDS), \
                 patch.object(R, "_get_my_sickle", lambda *a, **k: SimpleNamespace(deadline=None)), \
                 patch.object(R.EndpointHarvester, "_make_oai_request", lambda self, s, **kw: server.request(self, s, **kw)), \
                 patch.object(R.EndpointHarvester, "save_batch",
                              lambda self, c, b, n, recs, key, folder=None: saved.extend(r.header.identifier for r in recs)):
-            R.EndpointHarvester(state, FakeDb()).harvest("bucket", first=datetime(2026, 11, 20), last=date(2026, 11, 22))
+            R.EndpointHarvester(state, FakeDb()).harvest("bucket", first=datetime(2026, 9, 1), last=date(2026, 11, 22))
         self.assertEqual([c[:2] for c in server.calls],
-                         [(f"2026-11-{d}T00:00:00Z", f"2026-11-{d}T23:59:59Z") for d in (20, 21, 22)])
+                         [("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"), ("2026-10-01T00:00:00Z", "2026-10-30T23:59:59Z"),
+                          ("2026-10-31T00:00:00Z", "2026-11-22T23:59:59Z")])
         self.assertEqual(sorted(saved), ["a", "b"])
         self.assertFalse(state.harvest_in_pieces)
 

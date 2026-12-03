@@ -138,7 +138,7 @@ DATE_REFUSAL_ERRORS = (requests.exceptions.HTTPError, oaiexceptions.BadArgument)
 SLOW_HOST_INTERVAL = 3.0
 SLOW_HOST_MAX_INTERVAL = 15.0
 # Hosts that publish a Crawl-delay for our user agent: seconds between our requests to the host, one harvest at a time.
-# A piecewise walk of such a host goes by day, not by hour: an empty hour costs a whole interval.
+# A piecewise walk of such a host goes by 30 days, not by hour: an empty piece costs a whole interval.
 PACED_HOSTS = {
     # https://oai.tudelft.nl/robots.txt: "User-agent: * ... Crawl-delay: 20" (3 Dec 2026, oxjob #2380). It serves 20 records a
     # page in ~8 s; nine streams at once drew 503s.
@@ -157,8 +157,8 @@ ZYTE_API_URL = "https://api.zyte.com/v1/extract"
 ZYTE_TIMEOUT = (15, 120)    # Zyte solves the challenge itself; 17 s seen for a slow host
 # Hosts that answer an empty window, the end of a list AND an unknown resumption token all with the same HTTP 404 and an OAI
 # body whose list is empty, no <error> (TU Delft, 3 Dec 2026, oxjob #2380): see LostTokenItemIterator.
-EMPTY_404_HOSTS = {'oai.tudelft.nl'}
-EMPTY_OAI_LIST_RE = re.compile(rb'<OAI-PMH.*<(ListRecords|ListIdentifiers)>\s*</\1>\s*</OAI-PMH>', re.S)
+EMPTY_404_HOSTS = {'oai.tudelft.nl': 20}  # host -> records on every page but a list's last
+EMPTY_OAI_LIST_RE = re.compile(rb'<OAI-PMH.*<(ListRecords|ListIdentifiers)(?:\s*/>|>\s*</\1>)\s*</OAI-PMH>', re.S)
 BATCH_SIZE = 5000           # Records per S3 file
 # Imperva/Incapsula answers a challenge page (HTTP 200, script /_Incapsula_Resource) to some requests from our IP and
 # from Zyte's plain mode alike; a Zyte browser session passes it (KAUST, oxjob #883, 6/6 on 2026-11-15).
@@ -440,7 +440,8 @@ class HostRateLimiter:
         host = self._host(url)
         with self._lock:
             current = self._slow.get(host)
-            new = max(current, min(max(interval, current * 2), SLOW_HOST_MAX_INTERVAL)) if current else interval
+            cap = max(SLOW_HOST_MAX_INTERVAL, 2 * PACED_HOSTS.get(host, 0))
+            new = min(max(interval, current * 2), cap) if current else interval
             self._slow[host] = new
             return new
 
@@ -623,8 +624,9 @@ class EndpointHarvester:
         oxjob #2380/#2627: LA Referencia listed 5 Oct - 2 Dec 2026 (3.18M records, 2.87M stamped 24 Nov) in no date
         order, so no checkpoint could be saved mid-walk (#2111), and each daily run was cut after ~1M records and
         started again from 5 Oct. Its largest hour holds 297K records, a few hours' walk."""
-        hourly = 'T' in self.date_format and urlparse(self.state.pmh_url).hostname not in PACED_HOSTS
-        step = timedelta(hours=1) if hourly else timedelta(days=1)
+        paced = urlparse(self.state.pmh_url).hostname in PACED_HOSTS
+        hourly = 'T' in self.date_format and not paced
+        step = timedelta(days=30) if paced else timedelta(hours=1) if hourly else timedelta(days=1)
         if not isinstance(start, datetime):
             start = datetime(start.year, start.month, start.day)
         start = start.replace(minute=0, second=0, microsecond=0, **({} if hourly else {'hour': 0}))
@@ -633,7 +635,7 @@ class EndpointHarvester:
         if not self.state.harvest_in_pieces:
             self.state.harvest_in_pieces = True
             self._save_state()
-        self.logger.info(f"Walking {self.state.pmh_url} from {start} to {end} in {'hourly' if hourly else 'daily'} pieces")
+        self.logger.info(f"Walking {self.state.pmh_url} from {start} to {end} in pieces of {step}")
         piece_start = start
         while piece_start < end:
             piece_end = min(piece_start + step, end)
@@ -1235,25 +1237,33 @@ class OSTIItemIterator(MyOAIItemIterator):
 class LostTokenItemIterator(MyOAIItemIterator):
     """For EMPTY_404_HOSTS: a lost or expired resumption token looks exactly like the end of the list, so taking an empty page
     at its word would end a walk halfway and let the checkpoint pass records nobody read. These lists come newest first and
-    a list's last page is the only short one. So an empty page after a full page is asked about again: the same
-    request with 'until' = the last record's datestamp, and the walk goes on from that answer. It is the end when that answer
-    runs out on the same last record. Records re-sent by the second request are the same id and datestamp, which the Repo
-    pipeline keeps once."""
-    _page = ()            # (identifier, datestamp) of the records on the page last read
-    _page_size = None     # records on the first page
-    _asked_again_at = None
+    only a list's last page is short. So an empty page after a full one is asked about again: the same request with 'until' =
+    the last record's datestamp, and the walk goes on from that answer (re-sent records have the same id and datestamp, which
+    the Repo pipeline keeps once). Each new 'until' must be older than the one before; a second empty page inside one
+    datestamp, a list not newest first or an 'until' the server ignored raises, so the checkpoint stays where it was.
+    shortcut: a list whose oldest datestamp holds an exact multiple of a page of records (20 in one second) can't be told from a lost
+    token and fails every time; walk it with another set or metadataPrefix if one ever shows up."""
+    _page = ()          # (identifier, datestamp) of the records on the page last read
+    _asked_until = None
 
     def _next_response(self):
         on_token, previous = self.resumption_token is not None, self._page
         self._read_page()
-        if not on_token or self._page or len(previous) < self._page_size or previous[-1] == self._asked_again_at:
+        short = len(previous) < EMPTY_404_HOSTS[urlparse(self.sickle.endpoint).hostname]
+        if on_token and short and self._page:
+            raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint}: records after a short page, its page size changed")
+        if not on_token or self._page or short:
             return
-        self._asked_again_at = previous[-1]
+        until = previous[-1][1]
+        if not until or previous[0][1] < until or (self._asked_until and until >= self._asked_until):
+            raise requests.exceptions.ConnectionError(
+                f"{self.sickle.endpoint}: empty page after a full one ending {previous[-1]}, can't tell the end from a lost token")
         LOGGER.info(f"Empty page after a full one from {self.sickle.endpoint}: asking again up to {previous[-1]}")
-        self.params = dict(self.params, until=previous[-1][1])
+        self._asked_until = until
+        self.params = dict(self.params, until=until)
         self.resumption_token = None
         self._read_page()
-        if not self._page:  # the last record itself is in this window
+        if not self._page or self._page[0][1] > until:  # the last record itself is in this window
             raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint} lost the list at {previous[-1]}")
 
     def _read_page(self):
@@ -1261,8 +1271,6 @@ class LostTokenItemIterator(MyOAIItemIterator):
         ns = self.sickle.oai_namespace
         self._page = [(h.findtext(ns + 'identifier'), h.findtext(ns + 'datestamp'))
                       for h in self.oai_response.xml.iter(ns + 'header')]
-        if self._page_size is None:
-            self._page_size = len(self._page)
 
 
 # =============================================================================
