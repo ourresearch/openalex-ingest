@@ -126,24 +126,34 @@ class Pacing(unittest.TestCase):
         self.assertEqual(limiter.mark_slow("https://example.org/oai"), R.SLOW_HOST_INTERVAL)
         self.assertEqual(limiter.mark_slow("https://example.org/oai"), 2 * R.SLOW_HOST_INTERVAL)
 
-    def test_pieces_go_by_30_days(self):
+    def test_theseus_is_paced_too(self):
+        self.assertEqual(R.HostRateLimiter()._slow["www.theseus.fi"], 5.0)
+
+    @staticmethod
+    def _walk_pieces(url, first, last):
         from types import SimpleNamespace
         from test_harvest_checkpoint import FakeDb
         server = FakeServer([("a", "2026-11-21T05:00:00Z"), ("b", "2026-11-20T23:59:59Z")])
-        state = SimpleNamespace(id="t", pmh_url=URL, pmh_set="thesis", metadata_prefix="oai_dc", harvest_in_pieces=True,
-                                most_recent_date_harvested=datetime(2026, 9, 1), fetch_via_zyte=False, error=None)
+        state = SimpleNamespace(id="t", pmh_url=url, pmh_set="thesis", metadata_prefix="oai_dc", harvest_in_pieces=True,
+                                most_recent_date_harvested=first, fetch_via_zyte=False, error=None)
         saved = []
         with patch.object(R.EndpointHarvester, "detect_date_format", lambda self: SECONDS), \
                 patch.object(R, "_get_my_sickle", lambda *a, **k: SimpleNamespace(deadline=None)), \
                 patch.object(R.EndpointHarvester, "_make_oai_request", lambda self, s, **kw: server.request(self, s, **kw)), \
                 patch.object(R.EndpointHarvester, "save_batch",
                              lambda self, c, b, n, recs, key, folder=None: saved.extend(r.header.identifier for r in recs)):
-            R.EndpointHarvester(state, FakeDb()).harvest("bucket", first=datetime(2026, 9, 1), last=date(2026, 11, 22))
-        self.assertEqual([c[:2] for c in server.calls],
-                         [("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"), ("2026-10-01T00:00:00Z", "2026-10-30T23:59:59Z"),
-                          ("2026-10-31T00:00:00Z", "2026-11-22T23:59:59Z")])
-        self.assertEqual(sorted(saved), ["a", "b"])
-        self.assertFalse(state.harvest_in_pieces)
+            R.EndpointHarvester(state, FakeDb()).harvest("bucket", first=first, last=last)
+        return [c[:2] for c in server.calls], sorted(saved), state.harvest_in_pieces
+
+    def test_pieces_go_by_30_days(self):
+        self.assertEqual(self._walk_pieces(URL, datetime(2026, 9, 1), date(2026, 11, 22)),
+                         ([("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"), ("2026-10-01T00:00:00Z", "2026-10-30T23:59:59Z"),
+                           ("2026-10-31T00:00:00Z", "2026-11-22T23:59:59Z")], ["a", "b"], False))
+
+    def test_theseus_pieces_go_by_day(self):
+        self.assertEqual(self._walk_pieces("https://www.theseus.fi/server/oai/request", datetime(2026, 11, 20), date(2026, 11, 21)),
+                         ([("2026-11-20T00:00:00Z", "2026-11-20T23:59:59Z"), ("2026-11-21T00:00:00Z", "2026-11-21T23:59:59Z")],
+                          ["a", "b"], False))
 
 
 if __name__ == "__main__":
