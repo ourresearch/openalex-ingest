@@ -137,6 +137,13 @@ USER_AGENT = 'OpenAlex/1.0 (+https://help.openalex.org/how-to/repositories/; mai
 DATE_REFUSAL_ERRORS = (requests.exceptions.HTTPError, oaiexceptions.BadArgument)
 SLOW_HOST_INTERVAL = 3.0
 SLOW_HOST_MAX_INTERVAL = 15.0
+# Hosts that publish a Crawl-delay for our user agent: seconds between our requests to the host, one harvest at a time.
+# A piecewise walk of such a host goes by day, not by hour: an empty hour costs a whole interval.
+PACED_HOSTS = {
+    # https://oai.tudelft.nl/robots.txt: "User-agent: * ... Crawl-delay: 20" (3 Dec 2026, oxjob #2380). It serves 20 records a
+    # page in ~8 s; nine streams at once drew 503s.
+    'oai.tudelft.nl': 20.0,
+}
 RETRY_BLOCKED_WORKERS = 0
 # Cloudflare serves a managed challenge (cf-mitigated: challenge) to the harvester on ~709 endpoints /
 # 335 hosts: it keys on our datacenter IP combined with the dyno's old-OpenSSL TLS fingerprint, so
@@ -148,6 +155,10 @@ RETRY_BLOCKED_WORKERS = 0
 # Without ZYTE_API_KEY the harvester just goes direct and logs it once.
 ZYTE_API_URL = "https://api.zyte.com/v1/extract"
 ZYTE_TIMEOUT = (15, 120)    # Zyte solves the challenge itself; 17 s seen for a slow host
+# Hosts that answer an empty window, the end of a list AND an unknown resumption token all with the same HTTP 404 and an OAI
+# body whose list is empty, no <error> (TU Delft, 3 Dec 2026, oxjob #2380): see LostTokenItemIterator.
+EMPTY_404_HOSTS = {'oai.tudelft.nl'}
+EMPTY_OAI_LIST_RE = re.compile(rb'<OAI-PMH.*<(ListRecords|ListIdentifiers)>\s*</\1>\s*</OAI-PMH>', re.S)
 BATCH_SIZE = 5000           # Records per S3 file
 # Imperva/Incapsula answers a challenge page (HTTP 200, script /_Incapsula_Resource) to some requests from our IP and
 # from Zyte's plain mode alike; a Zyte browser session passes it (KAUST, oxjob #883, 6/6 on 2026-11-15).
@@ -413,9 +424,10 @@ class HostRateLimiter:
 
     def __init__(self, max_per_host: int = MAX_PER_HOST):
         self.max_per_host = max_per_host
-        self._semaphores = defaultdict(lambda: threading.Semaphore(self.max_per_host))
+        self._semaphores = defaultdict(lambda: threading.Semaphore(self.max_per_host),
+                                       {host: threading.Semaphore(1) for host in PACED_HOSTS})
         self._lock = threading.Lock()
-        self._slow = {}        # host -> seconds between requests, once the host has answered 403
+        self._slow = dict(PACED_HOSTS)  # host -> seconds between requests: its Crawl-delay, or once it has answered 403
         self._next_slot = {}   # host -> epoch seconds when the next paced request may start
         self._pace_locks = defaultdict(threading.Lock)
 
@@ -428,7 +440,7 @@ class HostRateLimiter:
         host = self._host(url)
         with self._lock:
             current = self._slow.get(host)
-            new = min(max(interval, current * 2), SLOW_HOST_MAX_INTERVAL) if current else interval
+            new = max(current, min(max(interval, current * 2), SLOW_HOST_MAX_INTERVAL)) if current else interval
             self._slow[host] = new
             return new
 
@@ -611,7 +623,7 @@ class EndpointHarvester:
         oxjob #2380/#2627: LA Referencia listed 5 Oct - 2 Dec 2026 (3.18M records, 2.87M stamped 24 Nov) in no date
         order, so no checkpoint could be saved mid-walk (#2111), and each daily run was cut after ~1M records and
         started again from 5 Oct. Its largest hour holds 297K records, a few hours' walk."""
-        hourly = 'T' in self.date_format
+        hourly = 'T' in self.date_format and urlparse(self.state.pmh_url).hostname not in PACED_HOSTS
         step = timedelta(hours=1) if hourly else timedelta(days=1)
         if not isinstance(start, datetime):
             start = datetime(start.year, start.month, start.day)
@@ -1220,6 +1232,39 @@ class OSTIItemIterator(MyOAIItemIterator):
             './/' + self.sickle.oai_namespace + self.element)
 
 
+class LostTokenItemIterator(MyOAIItemIterator):
+    """For EMPTY_404_HOSTS: a lost or expired resumption token looks exactly like the end of the list, so taking an empty page
+    at its word would end a walk halfway and let the checkpoint pass records nobody read. These lists come newest first and
+    a list's last page is the only short one. So an empty page after a full page is asked about again: the same
+    request with 'until' = the last record's datestamp, and the walk goes on from that answer. It is the end when that answer
+    runs out on the same last record. Records re-sent by the second request are the same id and datestamp, which the Repo
+    pipeline keeps once."""
+    _page = ()            # (identifier, datestamp) of the records on the page last read
+    _page_size = None     # records on the first page
+    _asked_again_at = None
+
+    def _next_response(self):
+        on_token, previous = self.resumption_token is not None, self._page
+        self._read_page()
+        if not on_token or self._page or len(previous) < self._page_size or previous[-1] == self._asked_again_at:
+            return
+        self._asked_again_at = previous[-1]
+        LOGGER.info(f"Empty page after a full one from {self.sickle.endpoint}: asking again up to {previous[-1]}")
+        self.params = dict(self.params, until=previous[-1][1])
+        self.resumption_token = None
+        self._read_page()
+        if not self._page:  # the last record itself is in this window
+            raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint} lost the list at {previous[-1]}")
+
+    def _read_page(self):
+        super()._next_response()
+        ns = self.sickle.oai_namespace
+        self._page = [(h.findtext(ns + 'identifier'), h.findtext(ns + 'datestamp'))
+                      for h in self.oai_response.xml.iter(ns + 'header')]
+        if self._page_size is None:
+            self._page_size = len(self._page)
+
+
 # =============================================================================
 # ZYTE TRANSPORT (oxjob #1425)
 # =============================================================================
@@ -1512,6 +1557,9 @@ class MySickle(Sickle):
                     # HTTP 404 and a valid OAI body (oxjob #2111): hand the body to Sickle, which raises the OAI
                     # exception, instead of failing the harvest.
                     http_response.status_code = 200
+                elif (http_response.status_code == 404 and urlparse(self.endpoint).hostname in EMPTY_404_HOSTS
+                        and EMPTY_OAI_LIST_RE.search((http_response.content or b'')[:4000])):
+                    http_response.status_code = 200  # an empty page: LostTokenItemIterator decides what it means
                 elif http_response.status_code == 503:
                     retry_after = http_response.headers.get('Retry-After')
                     if retry_after:
@@ -1709,7 +1757,8 @@ def _get_my_sickle(repo_pmh_url, metrics_logger=None, timeout=(REQUEST_TIMEOUT, 
         LOGGER.error("No STATIC_IP_PROXY: harvesting from the dyno's own IP, "
                      "so IP allowlists will not match")
     proxies = {"https": proxy_url, "http": proxy_url} if proxy_url else {}
-    iterator = OSTIItemIterator if 'osti.gov/oai' in repo_pmh_url else MyOAIItemIterator
+    iterator = (OSTIItemIterator if 'osti.gov/oai' in repo_pmh_url
+                else LostTokenItemIterator if urlparse(repo_pmh_url).hostname in EMPTY_404_HOSTS else MyOAIItemIterator)
     sickle = MySickle(repo_pmh_url, proxies=proxies, timeout=timeout, iterator=iterator,
                       fetch_via_zyte=fetch_via_zyte, on_zyte_adopted=on_zyte_adopted)
 
