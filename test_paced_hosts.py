@@ -166,16 +166,19 @@ class Pacing(unittest.TestCase):
         self.assertEqual(R.HostRateLimiter()._slow["www.theseus.fi"], 5.0)
 
     @staticmethod
-    def _walk_pieces(url, first, last):
+    def _walk_pieces(url, first, last, in_pieces=True, sizes=None):
+        """sizes: the whole-list sizes a WHOLE_LIST_FLOOR host answers, one per check (a size check on any other host fails)."""
         from types import SimpleNamespace
         from test_harvest_checkpoint import FakeDb
         server = FakeServer([("a", "2026-11-21T05:00:00Z"), ("b", "2026-11-20T23:59:59Z")])
-        state = SimpleNamespace(id="t", pmh_url=url, pmh_set="thesis", metadata_prefix="oai_dc", harvest_in_pieces=True,
+        state = SimpleNamespace(id="t", pmh_url=url, pmh_set="thesis", metadata_prefix="oai_dc", harvest_in_pieces=in_pieces,
                                 most_recent_date_harvested=first, fetch_via_zyte=False, error=None)
+        sizes = iter(sizes if sizes is not None else [400_000] * 10)
         saved = []
         with patch.object(R.EndpointHarvester, "detect_date_format", lambda self: SECONDS), \
                 patch.object(R, "_get_my_sickle", lambda *a, **k: SimpleNamespace(deadline=None)), \
                 patch.object(R.EndpointHarvester, "_make_oai_request", lambda self, s, **kw: server.request(self, s, **kw)), \
+                patch.object(R.EndpointHarvester, "_whole_list_size", lambda self: (server.calls.append(("size",)), next(sizes))[1]), \
                 patch.object(R.EndpointHarvester, "save_batch",
                              lambda self, c, b, n, recs, key, folder=None: saved.extend(r.header.identifier for r in recs)):
             R.EndpointHarvester(state, FakeDb()).harvest("bucket", first=first, last=last)
@@ -187,9 +190,119 @@ class Pacing(unittest.TestCase):
                            ("2026-10-31T00:00:00Z", "2026-11-22T23:59:59Z")], ["a", "b"], False))
 
     def test_theseus_pieces_go_by_day(self):
-        self.assertEqual(self._walk_pieces("https://www.theseus.fi/server/oai/request", datetime(2026, 11, 20), date(2026, 11, 21)),
-                         ([("2026-11-20T00:00:00Z", "2026-11-20T23:59:59Z"), ("2026-11-21T00:00:00Z", "2026-11-21T23:59:59Z")],
-                          ["a", "b"], False))
+        self.assertEqual(self._walk_pieces(THESEUS, datetime(2026, 11, 20), date(2026, 11, 21)),
+                         ([("size",), ("2026-11-20T00:00:00Z", "2026-11-20T23:59:59Z"), ("size",),
+                           ("2026-11-21T00:00:00Z", "2026-11-21T23:59:59Z"), ("size",)], ["a", "b"], False))
+
+
+THESEUS = "https://www.theseus.fi/server/oai/request"
+DAY1, DAY2 = ("2026-11-20T00:00:00Z", "2026-11-20T23:59:59Z"), ("2026-11-21T00:00:00Z", "2026-11-21T23:59:59Z")
+
+
+class IndexRebuild(unittest.TestCase):
+    """Theseus rebuilds its OAI index in place (3 and 4 Dec 2026, oxjob #2380): meanwhile every window is short but whole in
+    itself, so only the whole list's size shows it."""
+
+    def _walk(self, sizes, in_pieces=True, advertised=None, first=datetime(2026, 11, 20)):
+        """advertised: piece 'from' -> the completeListSize its list's first page gives."""
+        from types import SimpleNamespace
+        import xml.etree.ElementTree as ET
+        from test_harvest_checkpoint import FakeDb
+        server = FakeServer([("a", "2026-11-21T05:00:00Z"), ("b", "2026-11-20T23:59:59Z")])
+        listed = server.request
+
+        def request(harvester, sickle, **kw):
+            feed = listed(harvester, sickle, **kw)
+            if kw.get("from") in (advertised or {}):
+                xml = ET.fromstring(f'<r xmlns="o"><resumptionToken completeListSize="{advertised[kw["from"]]}"/></r>')
+                feed._items = SimpleNamespace(oai_response=SimpleNamespace(xml=xml), sickle=SimpleNamespace(oai_namespace="{o}"))
+            return feed
+
+        server.request = request
+        state = SimpleNamespace(id="t", pmh_url=THESEUS, pmh_set=None, metadata_prefix="oai_dc", harvest_in_pieces=in_pieces,
+                                most_recent_date_harvested=datetime(2026, 11, 20), fetch_via_zyte=False, error=None)
+        sizes, error = iter(sizes), None
+        with patch.object(R.EndpointHarvester, "detect_date_format", lambda self: SECONDS), \
+                patch.object(R, "_get_my_sickle", lambda *a, **k: SimpleNamespace(deadline=None)), \
+                patch.object(R.EndpointHarvester, "_make_oai_request", lambda self, s, **kw: server.request(self, s, **kw)), \
+                patch.object(R.EndpointHarvester, "_whole_list_size", lambda self: (server.calls.append(("size",)), next(sizes))[1]), \
+                patch.object(R.EndpointHarvester, "save_batch", lambda self, c, b, n, recs, key, folder=None: key):
+            try:
+                R.EndpointHarvester(state, FakeDb()).harvest("bucket", first=first, last=date(2026, 11, 21))
+            except (R.ListRebuilding, ValueError) as e:
+                error = e
+        return [c[:2] for c in server.calls], state.most_recent_date_harvested, state.harvest_in_pieces, error
+
+    def test_a_daily_run_goes_by_day_too(self):
+        calls, checkpoint, in_pieces, error = self._walk([358_356] * 3, in_pieces=False)
+        self.assertEqual(calls, [("size",), DAY1, ("size",), DAY2, ("size",)])
+        self.assertEqual((checkpoint, in_pieces, error), (datetime(2026, 11, 22), False, None))
+
+    def test_a_rebuild_before_the_walk_reads_nothing(self):
+        calls, checkpoint, in_pieces, error = self._walk([30_021], in_pieces=False)
+        self.assertEqual(calls, [("size",)])
+        self.assertEqual((checkpoint, in_pieces), (datetime(2026, 11, 20), False))
+        self.assertIn("lists 30021 records (floor 355000", str(error))
+        self.assertEqual(R.classify_error(error), "connection_error")
+
+    def test_a_piece_read_during_a_rebuild_is_not_the_checkpoint(self):
+        calls, checkpoint, in_pieces, error = self._walk([358_356, 358_356, 28_000])
+        self.assertEqual(calls, [("size",), DAY1, ("size",), DAY2, ("size",)])
+        self.assertEqual((checkpoint, in_pieces), (datetime(2026, 11, 21), True))  # day 1 kept, day 2 read again next run
+        self.assertIsNotNone(error)
+
+    def test_an_answer_with_no_size_fails_closed(self):
+        self.assertIsNotNone(self._walk([None])[3])
+
+    def test_a_rebuild_still_filling_above_the_floor_stops_the_walk(self):
+        calls, checkpoint, in_pieces, error = self._walk([356_000, 358_356])
+        self.assertEqual(calls, [("size",), DAY1, ("size",)])
+        self.assertEqual(checkpoint, datetime(2026, 11, 20))
+        self.assertIn("last read 356000", str(error))
+
+    def test_a_piece_that_read_less_than_its_list_advertised_stops_the_walk(self):
+        calls, checkpoint, in_pieces, error = self._walk([358_356] * 3, advertised={DAY1[0]: 1, DAY2[0]: 30})
+        self.assertEqual(calls, [("size",), DAY1, ("size",), DAY2])  # day 1: 1 of 1; day 2: 1 of 30
+        self.assertEqual(checkpoint, datetime(2026, 11, 21))
+        self.assertIn("read 1 of the 30 records", str(error))
+
+    def test_a_few_records_restamped_while_read_are_not_a_rebuild(self):
+        self.assertIsNone(self._walk([358_356] * 3, advertised={DAY2[0]: 21})[3])
+
+    def test_never_one_undated_first_harvest(self):
+        calls, checkpoint, in_pieces, error = self._walk([], first=None)
+        self.assertEqual(calls, [])
+        self.assertIsInstance(error, ValueError)
+
+    def test_a_stopped_run_reads_the_day_before_its_checkpoint_again(self):
+        self.assertEqual(R.run_start(datetime(2026, 11, 24, 13), in_pieces=True, pmh_url=THESEUS), date(2026, 11, 23))
+        self.assertEqual(R.run_start(datetime(2026, 11, 24, 13), in_pieces=True, pmh_url=URL), datetime(2026, 11, 24, 13))
+
+    def test_the_size_is_the_whole_lists(self):
+        from types import SimpleNamespace
+        from test_harvest_checkpoint import FakeDb
+        requests_made = []
+
+        def get(method, url, **kw):
+            requests_made.append(url)
+            r = R.requests.Response()
+            r.status_code, r.url = 200, url
+            r._content = (b'<?xml version="1.0"?><OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><ListIdentifiers><header>'
+                          b'<identifier>oai:theseus.fi:10024/1</identifier><datestamp>2026-08-28</datestamp></header>'
+                          b'<resumptionToken completeListSize="358356" cursor="0">x</resumptionToken></ListIdentifiers></OAI-PMH>')
+            return r
+
+        state = SimpleNamespace(id="t", pmh_url=THESEUS, pmh_set="thesis", metadata_prefix="oai_dc", fetch_via_zyte=False)
+        with patch.object(R, "_tls_tolerant_request", get), patch.object(R, "host_rate_limiter", R.HostRateLimiter()), \
+                patch.object(R, "sleep", lambda s: None), \
+                patch.object(R.EndpointHarvester, "detect_date_format", lambda self: SECONDS):
+            size = R.EndpointHarvester(state, FakeDb())._whole_list_size()
+        self.assertEqual(size, 358_356)
+        self.assertEqual(requests_made, [THESEUS + "?verb=ListIdentifiers&metadataPrefix=oai_dc"])  # no set, no dates
+
+    def test_other_hosts_never_ask(self):
+        self.assertEqual(Pacing._walk_pieces(URL, datetime(2026, 9, 1), date(2026, 9, 30), sizes=[])[0],
+                         [("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z")])
 
 
 if __name__ == "__main__":

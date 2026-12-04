@@ -147,6 +147,18 @@ PACED_HOSTS = {
     # stamped all 358K records between 28 Aug and 3 Dec 2026, up to ~30K on one day, so it goes by day: a page of 100 in ~2 s.
     'www.theseus.fi': (5.0, timedelta(days=1)),
 }
+# Hosts that rebuild their OAI index in place, at no fixed hour. While one rebuilds, every list (a day's window too) is short
+# but whole in itself, so a walk would take it and move the checkpoint past records it never listed. host -> the fewest
+# records its whole list holds. Such a host is always walked in pieces from a start date, and the whole list's size is read
+# before the walk and before each piece's checkpoint: under the floor, or moved by more than WHOLE_LIST_DRIFT since the last
+# read (a rebuild still filling), the run stops (ListRebuilding); so does a piece that read fewer records than its list
+# advertised. The next run starts a day before the checkpoint (run_start), as an unbroken run would.
+# Theseus lists about 358K records, growing slowly, and about 30K while it rebuilds (oxjob #2380). Lower the floor if the
+# repository ever deletes thousands of records.
+# shortcut: a rebuild that starts and ends inside one piece passes both checks; a day piece takes at most ~35 min, a rebuild
+# over an hour, and a list cut mid-piece raises on its lost token or its short count.
+WHOLE_LIST_FLOOR = {'www.theseus.fi': 355_000}
+WHOLE_LIST_DRIFT = 500
 RETRY_BLOCKED_WORKERS = 0
 # Cloudflare serves a managed challenge (cf-mitigated: challenge) to the harvester on ~709 endpoints /
 # 335 hosts: it keys on our datacenter IP combined with the dyno's old-OpenSSL TLS fingerprint, so
@@ -252,6 +264,10 @@ PIECE_AFTER_SECONDS = 3 * 3600
 
 class WalkTooLong(Exception):
     """A walk passed PIECE_AFTER_SECONDS; harvest() walks the window again in pieces."""
+
+
+class ListRebuilding(Exception):
+    """A WHOLE_LIST_FLOOR host's list is short or still changing: its OAI index is being rebuilt."""
 
 
 # Shared boto3 S3 client. boto3 clients are thread-safe and expensive to
@@ -584,6 +600,7 @@ class EndpointHarvester:
         self.metrics = MetricsLogger()
         self.logger = get_thread_logger()
         self.carryover_refetched = self.carryover_failed = 0  # oxjob #2662
+        self._list_size = None  # the whole list's size when last read (WHOLE_LIST_FLOOR hosts)
         self.date_format = self.detect_date_format()
 
     def _adopt_zyte(self):
@@ -596,18 +613,24 @@ class EndpointHarvester:
     def harvest(self, s3_bucket, first=None, last=None):
         """
         Harvest records from the endpoint over the given date range. first=None means a first harvest:
-        no 'from' is sent, so the feed returns everything up to last. An endpoint flagged harvest_in_pieces,
-        or a walk still going after PIECE_AFTER_SECONDS, is walked in pieces (walk_in_pieces).
+        no 'from' is sent, so the feed returns everything up to last. An endpoint flagged harvest_in_pieces, at a
+        WHOLE_LIST_FLOOR host, or a walk still going after PIECE_AFTER_SECONDS, is walked in pieces (walk_in_pieces).
         """
         if isinstance(last, datetime):
             last = last.date()
 
         self.logger.info(f"Harvesting from {first} to {last} (UTC range)")
 
+        if first is None and urlparse(self.state.pmh_url).hostname in WHOLE_LIST_FLOOR:
+            raise ValueError(f"{self.state.pmh_url} rebuilds its OAI index: walk it in pieces from a start date "
+                             f"(set most_recent_date_harvested), never as one undated first harvest (oxjob #2380)")
+
         try:
             self.metrics.start()
+            self._check_whole_list()
             with self._get_s3_client() as s3_client:
-                if first is not None and self.state.harvest_in_pieces and self.state.id not in NVA_SEARCH_ENDPOINTS:
+                in_pieces = self.state.harvest_in_pieces or urlparse(self.state.pmh_url).hostname in WHOLE_LIST_FLOOR
+                if first is not None and in_pieces and self.state.id not in NVA_SEARCH_ENDPOINTS:
                     self.walk_in_pieces(s3_client, s3_bucket, first, last)
                     return
                 if isinstance(first, datetime):
@@ -644,6 +667,7 @@ class EndpointHarvester:
         while piece_start < end:
             piece_end = min(piece_start + step, end)
             self.call_pmh_endpoint(s3_client, s3_bucket, piece_start, piece_end - timedelta(seconds=1), piece=True)
+            self._check_whole_list()  # a piece read during a rebuild is short: it must not become the checkpoint
             if not self.state.most_recent_date_harvested or piece_end > self.state.most_recent_date_harvested:
                 self.state.most_recent_date_harvested = piece_end
             self._save_state()
@@ -651,6 +675,26 @@ class EndpointHarvester:
         self.state.harvest_in_pieces = False
         self._save_state()
         self.logger.info(f"Checkpoint: {self.state.most_recent_date_harvested} complete (walked in pieces)")
+
+    def _check_whole_list(self):
+        """At a WHOLE_LIST_FLOOR host, raise ListRebuilding unless the whole list (no set, no dates) advertises at least the
+        host's floor. One ListIdentifiers request, paced like the walk; an answer with no size fails closed too."""
+        floor = WHOLE_LIST_FLOOR.get(urlparse(self.state.pmh_url).hostname)
+        if floor is None:
+            return
+        size = self._whole_list_size()
+        last, self._list_size = self._list_size, size
+        if size is None or size < floor or (last is not None and abs(size - last) > WHOLE_LIST_DRIFT):
+            raise ListRebuilding(f"{self.state.pmh_url} lists {size} records (floor {floor}, last read {last}): its OAI index "
+                                 f"is being rebuilt; checkpoint left at {self.state.most_recent_date_harvested} (oxjob #2380)")
+
+    def _whole_list_size(self):
+        """The completeListSize of the whole list, or None when the answer has none (an OAI error, one short page)."""
+        sickle = _get_my_sickle(self.state.pmh_url, fetch_via_zyte=bool(self.state.fetch_via_zyte))
+        token = sickle.harvest(verb='ListIdentifiers', metadataPrefix=self.state.metadata_prefix).xml.find(
+            './/' + sickle.oai_namespace + 'resumptionToken')
+        size = token.attrib.get('completeListSize', '') if token is not None else ''
+        return int(size) if size.isdigit() else None
 
     def _save_state(self):
         self.db.merge(self.state)
@@ -951,6 +995,11 @@ class EndpointHarvester:
                 self.logger.warning(
                     f"Short harvest: feed advertised {self.metrics.total_records}, "
                     f"saved {records_saved} + set aside {records_set_aside} for {self.state.pmh_url}")
+                # a few records re-stamped out of the window while it is read are normal (5 of 358K on 3 Dec, oxjob #2380)
+                short = self.metrics.total_records - accounted
+                if urlparse(self.state.pmh_url).hostname in WHOLE_LIST_FLOOR and short > max(20, accounted // 100):
+                    raise ListRebuilding(f"{self.state.pmh_url}: read {accounted} of the {self.metrics.total_records} "
+                                         f"records its list advertised from {first} to {last} (oxjob #2380)")
 
             # First harvest: the walk completed, so the max datestamp seen is safe. Any other completed
             # walk covered every record up to 'last'; on an ordered feed the last date walked says so too.
@@ -1827,12 +1876,14 @@ def harvest_end_date(explicit_end=None, now=None):
     return explicit_end or (now or datetime.now(timezone.utc)).date()
 
 
-def run_start(checkpoint, in_pieces=False):
+def run_start(checkpoint, in_pieces=False, pmh_url=''):
     """Where a run without --start-date starts: a day before the checkpoint's date, so records stamped late or indexed
     late are read again; exactly at the checkpoint while a walk is under way in pieces (the day before can hold more
-    than a run can walk again: LA Referencia's 24 Nov 2026 held 2.87M records). None: a first harvest."""
+    than a run can walk again: LA Referencia's 24 Nov 2026 held 2.87M records), except at a WHOLE_LIST_FLOOR host, whose
+    runs stop inside that day when the host rebuilds (a day there holds at most ~30K). None: a first harvest."""
     if checkpoint is None:
         return None
+    in_pieces = in_pieces and urlparse(pmh_url).hostname not in WHOLE_LIST_FLOOR
     return checkpoint if in_pieces else checkpoint.date() - timedelta(days=1)
 
 
@@ -2262,7 +2313,7 @@ Examples:
 
             for endpoint_id, pmh_url, most_recent, in_pieces in endpoint_data:
                 # None when never checkpointed: a first harvest, no 'from' (see call_pmh_endpoint)
-                first_date = run_start(most_recent, in_pieces)
+                first_date = run_start(most_recent, in_pieces, pmh_url)
                 first_dates[endpoint_id] = first_date
 
                 future = executor.submit(
