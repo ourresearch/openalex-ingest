@@ -629,8 +629,8 @@ class EndpointHarvester:
         order, so no checkpoint could be saved mid-walk (#2111), and each daily run was cut after ~1M records and
         started again from 5 Oct. Its largest hour holds 297K records, a few hours' walk."""
         paced = PACED_HOSTS.get(urlparse(self.state.pmh_url).hostname)
-        hourly = 'T' in self.date_format and not paced
-        step = paced[1] if paced else timedelta(hours=1) if hourly else timedelta(days=1)
+        step = paced[1] if paced else timedelta(hours=1 if 'T' in self.date_format else 24)
+        hourly = step < timedelta(days=1)
         if not isinstance(start, datetime):
             start = datetime(start.year, start.month, start.day)
         start = start.replace(minute=0, second=0, microsecond=0, **({} if hourly else {'hour': 0}))
@@ -1202,18 +1202,19 @@ class MyOAIItemIterator(OAIItemIterator):
         call_pmh_endpoint would read it as the end. Paced hosts raise; other hosts log a warning and keep the old reading.
         shortcut: warn-only elsewhere until the logs show how many hosts end a whole list this way; then raise everywhere."""
         token = self.resumption_token
-        if token is not None:
+        size = token.complete_list_size if token is not None else None
+        if size and str(size).isdigit():  # count only lists that advertise a size: nothing to compare with otherwise
             self._seen += len(self.oai_response.xml.findall('.//' + self.sickle.oai_namespace + self.element))
         try:
             super()._next_response()
         except NoRecordsMatch:
-            size = token and token.complete_list_size
+            # overlaps call_pmh_endpoint's "Short harvest" warning; once the warn-only logs settle, make them one check
             if not (size and str(size).isdigit() and self._seen < int(size)):
                 raise
             host = urlparse(self.sickle.endpoint).hostname
             msg = f"{host}: noRecordsMatch on a resumption token after {self._seen} of {size} listed records (lost list)"
             if host in PACED_HOSTS:
-                raise ConnectionError(msg) from None
+                raise requests.exceptions.ConnectionError(msg) from None
             logging.getLogger("harvester.lost_list").warning(msg + "; read as the end (oxjob #2380)")
             raise
 

@@ -16,7 +16,7 @@ PAGE = 20
 
 class FakeDelft:
     """oai.tudelft.nl's ListRecords: newest first, 20 a page, a token after every page (the last too), and one answer (HTTP 404,
-    an empty list) for an empty window, the end of a list and a token it doesn't know. lose_after: tokens lost once, by page."""
+    an empty list) for an empty window, the end of a list and a token it doesn't know. lose_pages: tokens lost once, by page."""
 
     def __init__(self, records, lose_pages=()):
         self.records = sorted(records, key=lambda r: r[1], reverse=True)
@@ -44,11 +44,10 @@ class FakeDelft:
         return r
 
 
-def walk(server, **args):
+def walk(server, url=URL, **args):
     with patch.object(R, "_tls_tolerant_request", server.get), patch.object(R, "host_rate_limiter", R.HostRateLimiter()), \
-            patch.dict(R.PACED_HOSTS, clear=True), patch.object(R, "sleep", lambda s: None):
-        R.host_rate_limiter._slow = {}
-        sickle = R._get_my_sickle(URL)
+            patch.object(R, "sleep", lambda s: None):
+        sickle = R._get_my_sickle(url)
         sickle.max_retries = 1
         return [r.header.identifier for r in sickle.ListRecords(metadataPrefix="oai_dc", **args)]
 
@@ -137,15 +136,10 @@ class LostList(unittest.TestCase):
                 r._content = (f'<?xml version="1.0"?><OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/">'
                               f'<request verb="ListRecords"/>{body}</OAI-PMH>').encode()
                 return r
-        with patch.object(R, "_tls_tolerant_request", Server().get), patch.object(R, "host_rate_limiter", R.HostRateLimiter()), \
-                patch.object(R, "sleep", lambda s: None):
-            R.host_rate_limiter._slow = {}
-            sickle = R._get_my_sickle(f"https://{host}/server/oai/request")
-            sickle.max_retries = 1
-            return [r.header.identifier for r in sickle.ListRecords(metadataPrefix="oai_dc")]
+        return walk(Server(), f"https://{host}/server/oai/request")
 
     def test_paced_host_raises(self):
-        with self.assertRaises(ConnectionError):
+        with self.assertRaises(R.requests.exceptions.ConnectionError):
             self._walk("www.theseus.fi", 5, 2)
 
     def test_other_host_warns_and_keeps_the_old_reading(self):
