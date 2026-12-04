@@ -153,11 +153,12 @@ PACED_HOSTS = {
 # before the walk and before each piece's checkpoint: under the floor, or moved by more than WHOLE_LIST_DRIFT since the last
 # read (a rebuild still filling), the run stops (ListRebuilding); so does a piece that read fewer records than its list
 # advertised. The next run starts a day before the checkpoint (run_start), as an unbroken run would.
-# Theseus lists about 358K records, growing slowly, and about 30K while it rebuilds (oxjob #2380). Lower the floor if the
-# repository ever deletes thousands of records.
+# Theseus lists about 358.4K records, growing slowly; a rebuild refills it in steps of ~40K a few minutes apart, each step
+# holding still for minutes, so the floor sits just under the whole list (oxjob #2380). Lower it if the repository ever
+# deletes a thousand records.
 # shortcut: a rebuild that starts and ends inside one piece passes both checks; a day piece takes at most ~35 min, a rebuild
-# over an hour, and a list cut mid-piece raises on its lost token or its short count.
-WHOLE_LIST_FLOOR = {'www.theseus.fi': 355_000}
+# about an hour, and a list cut mid-piece raises on its lost token or its short count.
+WHOLE_LIST_FLOOR = {'www.theseus.fi': 357_000}
 WHOLE_LIST_DRIFT = 500
 RETRY_BLOCKED_WORKERS = 0
 # Cloudflare serves a managed challenge (cf-mitigated: challenge) to the harvester on ~709 endpoints /

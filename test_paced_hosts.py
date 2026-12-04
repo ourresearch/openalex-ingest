@@ -242,7 +242,7 @@ class IndexRebuild(unittest.TestCase):
         calls, checkpoint, in_pieces, error = self._walk([30_021], in_pieces=False)
         self.assertEqual(calls, [("size",)])
         self.assertEqual((checkpoint, in_pieces), (datetime(2026, 11, 20), False))
-        self.assertIn("lists 30021 records (floor 355000", str(error))
+        self.assertIn("lists 30021 records (floor 357000", str(error))
         self.assertEqual(R.classify_error(error), "connection_error")
 
     def test_a_piece_read_during_a_rebuild_is_not_the_checkpoint(self):
@@ -255,10 +255,10 @@ class IndexRebuild(unittest.TestCase):
         self.assertIsNotNone(self._walk([None])[3])
 
     def test_a_rebuild_still_filling_above_the_floor_stops_the_walk(self):
-        calls, checkpoint, in_pieces, error = self._walk([356_000, 358_356])
+        calls, checkpoint, in_pieces, error = self._walk([357_500, 358_356])
         self.assertEqual(calls, [("size",), DAY1, ("size",)])
         self.assertEqual(checkpoint, datetime(2026, 11, 20))
-        self.assertIn("last read 356000", str(error))
+        self.assertIn("last read 357500", str(error))
 
     def test_a_piece_that_read_less_than_its_list_advertised_stops_the_walk(self):
         calls, checkpoint, in_pieces, error = self._walk([358_356] * 3, advertised={DAY1[0]: 1, DAY2[0]: 30})
