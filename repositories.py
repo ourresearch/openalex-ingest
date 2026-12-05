@@ -148,6 +148,11 @@ PACED_HOSTS = {
     # Theseus (DSpace 7) went down under ~45 list requests a minute on 3 Dec 2026 and rebuilt its OAI index (oxjob #2380). It
     # stamped all 358K records between 28 Aug and 3 Dec 2026, up to ~30K on one day, so it goes by day: a page of 100 in ~2 s.
     'www.theseus.fi': (5.0, timedelta(days=1)),
+    # Open Research Oklahoma (DSpace 7, hosted by Atmire) asks OAI-PMH and REST callers for at least 10 s between calls; a
+    # faster caller trips its bot detection for 1-2 hours (1 Dec 2026, oxjob #2381). Its daily run is one page, but a full
+    # walk (~450 pages of 100) would go back to back. 15 s leaves room for Taxicab's own pace there (120 fetches an hour,
+    # walden 8f3392d2) so the two together stay under one call per 10 s.
+    'openresearch.okstate.edu': (15.0, timedelta(days=30)),
 }
 # Hosts that rebuild their OAI index in place, at no fixed hour. While one rebuilds, every list (a day's window too) is short
 # but whole in itself, so a walk would take it and move the checkpoint past records it never listed. host -> the fewest
