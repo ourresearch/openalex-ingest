@@ -95,6 +95,7 @@ import xml.etree.ElementTree as ET
 
 from common import Base, LOGGER, S3_BUCKET, Session, db
 import nva
+import omega_psir
 
 
 # =============================================================================
@@ -214,6 +215,10 @@ OPENAIRE_TRIAL_FOLDER = "openaire-trial"
 # with GetRecord. A list that differs from the previous record's is the record's own (943 of 943 checked against
 # GetRecord); an equal one was carried about half the time (same author on consecutive chapters is common).
 CARRYOVER_ENDPOINTS = {"asswjsx35xuxkrfsyfwn"}  # Cairn.info, oai.cairn.info/oai.php
+# Omega-PSIR feeds whose oai_dc puts its fields in the DCMI terms namespace and tells them apart by attributes (year in
+# dc:source prefix="date", a points score first in dc:description): omega_psir.normalise rewrites each record into the
+# Dublin Core Repo.py reads before it is saved (oxjob #2942). Before it, all 5.3M of the Platform's rows parsed untitled.
+OMEGA_PSIR_ENDPOINTS = {"xbp2fynxef69uwbyhpnn"}  # Polish Platform of Medical Research, ppm.edu.pl/oai
 
 
 def s3_folder(endpoint):
@@ -1096,8 +1101,12 @@ class EndpointHarvester:
             # is what Auto Loader needs to see it (overwriting a path does not re-trigger it).
             record_ids = sorted([r.header.identifier for r in records])
             record_bodies = sorted(str(r.raw) for r in records)
+            # oxjob #2942: on an Omega-PSIR endpoint the oai_dc (fields in the DCMI terms namespace, told apart by
+            # attributes) is rewritten into the plain Dublin Core Repo.py reads; the rewrite's version joins the hash
+            # so batches saved before it are written again rather than skipped.
+            rewrite = self.state.id in OMEGA_PSIR_ENDPOINTS
             content_hash = hashlib.md5(
-                ("".join(record_ids) + "".join(record_bodies)).encode()
+                ("".join(record_ids) + "".join(record_bodies) + (omega_psir.VERSION if rewrite else "")).encode()
             ).hexdigest()[:12]
             if folder is None:
                 folder = s3_folder(self.state)
@@ -1115,6 +1124,8 @@ class EndpointHarvester:
 
             for record in records:
                 record_elem = DefusedET.fromstring(record.raw)
+                if rewrite:
+                    omega_psir.normalise(record_elem)
                 root.append(record_elem)
 
             xml_content = ET.tostring(root, encoding='unicode', method='xml')
