@@ -94,6 +94,7 @@ import tenacity
 import xml.etree.ElementTree as ET
 
 from common import Base, LOGGER, S3_BUCKET, Session, db
+import croris
 import nva
 import omega_psir
 
@@ -231,6 +232,12 @@ def s3_folder(endpoint):
 # Endpoints read from NVA's search API instead of their OAI feed, whose oai_dc names supervisors as contributors and
 # no author (nva.py, oxjob #2380). pmh_set holds the NVA instance types; records land as oai_dc under repositories/.
 NVA_SEARCH_ENDPOINTS = {"nva_sikt", "nva_sikt_non_thesis"}
+# CroRIS (Croatia's research information system, with the CROSBI bibliography) read from its CROSBI API, whose records
+# have the whole byline and the DOI that its OAI feed's CERIF lacks (croris.py, oxjob #2941). Records land as oai_dc under
+# repositories/.
+CRORIS_ENDPOINTS = {"croris_crosbi"}
+# Endpoints read from an API in place of OAI ListRecords: their readers walk a window themselves, never in pieces.
+API_READ_ENDPOINTS = NVA_SEARCH_ENDPOINTS | CRORIS_ENDPOINTS
 # Smaller S3 batches where records are big: the buffer holds parsed records, and a HAL TEI record is
 # ~26 KB of XML (oxjob #1588).
 BATCH_SIZE_BY_ENDPOINT = {"hal_tei": 1000}
@@ -636,7 +643,7 @@ class EndpointHarvester:
             self._check_whole_list()
             with self._get_s3_client() as s3_client:
                 in_pieces = self.state.harvest_in_pieces or urlparse(self.state.pmh_url).hostname in WHOLE_LIST_FLOOR
-                if first is not None and in_pieces and self.state.id not in NVA_SEARCH_ENDPOINTS:
+                if first is not None and in_pieces and self.state.id not in API_READ_ENDPOINTS:
                     self.walk_in_pieces(s3_client, s3_bucket, first, last)
                     return
                 if isinstance(first, datetime):
@@ -797,7 +804,7 @@ class EndpointHarvester:
         max_date_key = None
         min_date_key = None
         deadline = time() + FIRST_HARVEST_DEADLINE_SECONDS if first_harvest else None
-        switch_at = (None if first_harvest or piece or self.state.id in NVA_SEARCH_ENDPOINTS
+        switch_at = (None if first_harvest or piece or self.state.id in API_READ_ENDPOINTS
                      else time() + PIECE_AFTER_SECONDS)
         iterated_before = self.metrics.record_count
         self.metrics.total_records = None  # a piece's completeListSize, never the previous piece's
@@ -831,6 +838,10 @@ class EndpointHarvester:
             if self.state.id in NVA_SEARCH_ENDPOINTS:
                 records = nva.NvaRecords(self.state.pmh_set, first=first, last=None if first_harvest else last,
                                          deadline=deadline, deadline_error=FirstHarvestDeadline)
+                self.metrics.total_records = records.total
+            elif self.state.id in CRORIS_ENDPOINTS:
+                records = croris.CrorisRecords(first=first, last=None if first_harvest else last,
+                                               deadline=deadline, deadline_error=FirstHarvestDeadline)
                 self.metrics.total_records = records.total
             else:
                 my_sickle = _get_my_sickle(self.state.pmh_url, metrics_logger=self.metrics,
