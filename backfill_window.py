@@ -16,6 +16,7 @@ line per held record: the first 16 hex digits of md5(<key>), where <key> is the 
 record's identifier (default: a CyberLeninka article slug). A record with no key is saved. The token is then saved every
 --save-every-pages pages too, so a cut re-walks little even when a stretch of pages saves nothing.
 --min-interval keeps that many seconds between requests (a host's per-address limit; CyberLeninka allows 1 a second).
+--folder saves the batches outside repositories/ (a quarantine Walden does not read) until a bar passes.
 """
 import argparse
 from array import array
@@ -57,13 +58,13 @@ def save_state(s3, key, state):
     s3.put_object(Bucket=S3_BUCKET, Key=key, Body=json.dumps(state).encode(), ContentType="application/json")
 
 
-def flush(harvester, s3, buffer):
+def flush(harvester, s3, buffer, folder=None):
     """Save the buffered records one batch per datestamp day, as the daily walk does."""
     by_day = {}
     for record in buffer:
         by_day.setdefault((record.header.datestamp or "")[:10], []).append(record)
     for day, records in sorted(by_day.items()):
-        harvester.save_batch(s3, S3_BUCKET, 1, records, day)
+        harvester.save_batch(s3, S3_BUCKET, 1, records, day, folder=folder)
 
 
 HELD_KEY_REGEX = r"cyberleninka\.ru/article/n/([^/?#]+)"
@@ -102,7 +103,7 @@ def is_held(record, held, pattern):
 
 
 def walk(harvester, sickle, s3, key, frm, until, stop_at=None, dry_run=False, held=None,
-         held_key_regex=HELD_KEY_REGEX, min_interval=0.0, save_every_pages=50):
+         held_key_regex=HELD_KEY_REGEX, min_interval=0.0, save_every_pages=50, folder=None):
     """Walk [frm, until] from the saved token (or the start), saving the token after every saved batch.
     With held, records whose key is in it are skipped (counted in state['skipped']) and the token is also saved every
     save_every_pages pages. Returns the state; state['done'] is True once the list ends."""
@@ -150,7 +151,7 @@ def walk(harvester, sickle, s3, key, frm, until, stop_at=None, dry_run=False, he
         if (len(buffer) >= harvester.batch_size or not next_token
                 or (held is not None and pages >= save_every_pages)):
             if not dry_run and buffer:
-                flush(harvester, s3, buffer)
+                flush(harvester, s3, buffer, folder)
             state.update(token=next_token or None, saved=state["saved"] + len(buffer), done=not next_token)
             if held is not None:
                 state["skipped"] += skipped
@@ -186,6 +187,8 @@ def main():
     ap.add_argument("--held-key-regex", default=HELD_KEY_REGEX)
     ap.add_argument("--save-every-pages", type=int, default=50)
     ap.add_argument("--min-interval", type=float, default=0.0, help="seconds between requests")
+    ap.add_argument("--folder", default=None, help="save batches under this bucket folder instead of the endpoint's "
+                    "(a quarantine Walden does not read; copy the files into repositories/<endpoint>/ to release them)")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
@@ -201,7 +204,7 @@ def main():
         logger.info(f"held set: {len(held):,} keys from {a.skip_held}")
     state = walk(harvester, sickle, s3, state_key(a.endpoint_id, a.frm, a.until),
                  a.frm, a.until, stop_at=stop_at, dry_run=a.dry_run, held=held, held_key_regex=a.held_key_regex,
-                 min_interval=a.min_interval, save_every_pages=a.save_every_pages)
+                 min_interval=a.min_interval, save_every_pages=a.save_every_pages, folder=a.folder)
     logger.info(f"{a.endpoint_id} {a.frm}..{a.until}: {'done' if state['done'] else 'not done'}, "
                 f"{state['saved']} of {state.get('list_size')} records saved"
                 + (f", {state['skipped']} held skipped" if held is not None else ""))

@@ -62,11 +62,15 @@ class FakeS3:
         self.objects[Key] = Body
 
 
+folders = []
+
+
 def harvester(batch_size=3):
     saved = []
 
-    def save_batch(s3, bucket, n, records, day):
+    def save_batch(s3, bucket, n, records, day, folder=None):
         saved.extend((day, r.header.identifier) for r in records)
+        folders.append(folder)
 
     return SimpleNamespace(batch_size=batch_size, save_batch=save_batch,
                            state=SimpleNamespace(metadata_prefix="oai_dc", pmh_set=None)), saved
@@ -188,6 +192,13 @@ class SkipHeld(unittest.TestCase):
             B.sleep = real
         self.assertEqual(len(waits), 4)  # one before each of the 4 pages
         self.assertTrue(all(0 <= w <= 1.0 for w in waits))
+
+    def test_folder_reaches_save_batch(self):
+        h, saved = harvester(batch_size=100)
+        folders.clear()
+        B.walk(h, FakeServer(CL), FakeS3(), KEY, FRM, UNTIL, held=B.Held([]), folder="backfill-quarantine/x")
+        self.assertEqual(len(saved), 9)
+        self.assertEqual(set(folders), {"backfill-quarantine/x"})
 
     def test_load_held_reads_gzip_hex(self):
         import gzip as G
