@@ -88,6 +88,8 @@ def test_thesis_student_is_author_and_level_is_typed():
 
 @pytest.mark.parametrize("kind,tip,want", [
     ("ocjenski radovi", "doktorska disertacija", "doctoralThesis"),
+    ("ocjenski radovi", "doktorski rad", "doctoralThesis"),
+    ("ocjenski radovi", "završni specijalistički (sveučilišni)", "masterThesis"),
     ("ocjenski radovi", "magistarski rad", "masterThesis"),
     ("ocjenski radovi", "diplomski rad (sveučilišni)", "masterThesis"),
     ("ocjenski radovi", "završni rad (stručni)", "bachelorThesis"),
@@ -129,18 +131,26 @@ class FakeApi:
     """Pages of `per_page` publications numbered 1..n; past the end the API's bare 'Error'. `flaky` pages answer
     'Error' once before answering. OAI: `oai_pages` lists of (identifier, datestamp), chained by resumption tokens."""
 
-    def __init__(self, n=250, per_page=100, flaky=(), oai_pages=None, gone=()):
+    def __init__(self, n=250, per_page=100, flaky=(), oai_pages=None, gone=(), outage=0, created=None):
         self.n, self.per_page, self.flaky, self.oai_pages, self.gone = n, per_page, set(flaky), oai_pages or [], set(gone)
+        self.outage = outage  # the next `outage` page requests answer 'Error', as the API does while failing
+        self.created = created  # created-last-month ids; default the newest publication
         self.headers = {}
         self.calls = []
 
     def pub(self, i):
         return {**ARTICLE, "crosbiId": i, "naslov": f"Publication number {i}", "doi": None}
 
-    def get(self, url, params=None, timeout=None):
+    def get(self, url, params=None, timeout=None, headers=None):
         self.calls.append((url, dict(params or {})))
+        if url == croris.API_URL + "/created-last-month":
+            ids = self.created if self.created is not None else [self.n]
+            return Resp(200, {"_embedded": {"publikacijeIds": ids}})
         if url == croris.API_URL:
             p = params["pageNumber"]
+            if self.outage:
+                self.outage -= 1
+                return Resp(200, "Error")
             if p in self.flaky:
                 self.flaky.discard(p)
                 return Resp(200, "Error")
@@ -181,7 +191,7 @@ def test_a_page_that_keeps_failing_inside_the_list_ends_the_run():
     recs = croris.CrorisRecords(session=api, workers=2)
     api.flaky = {2}
     real_get = api.get
-    api.get = lambda url, params=None, timeout=None: (Resp(200, "Error") if url == croris.API_URL and params["pageNumber"] == 2
+    api.get = lambda url, params=None, timeout=None, headers=None: (Resp(200, "Error") if url == croris.API_URL and params["pageNumber"] == 2
                                                       else real_get(url, params, timeout))
     with pytest.raises(Exception, match="gave up"):
         list(recs)
@@ -211,5 +221,115 @@ def test_bulk_restamp_is_read_as_a_whole_walk(monkeypatch):
     api = FakeApi(n=120, oai_pages=pages)
     recs = croris.CrorisRecords(first=date(2025, 5, 25), last=date(2025, 5, 27), session=api)
     got = list(recs)
-    assert len(got) == 120 and {r.header.datestamp for r in got} == {"2025-05-26"}
-    assert not any(u.startswith(croris.API_URL + "/") for u, _ in api.calls)  # no per-record reads
+    assert len(got) == 120 and {r.header.datestamp for r in got} == {"2025-05-27"}  # the window's last day
+    assert not any(u.startswith(croris.API_URL + "/") and not u.endswith("month") for u, _ in api.calls)
+
+
+def test_listing_stops_once_past_the_bulk_window(monkeypatch):
+    monkeypatch.setattr(croris, "BULK_WINDOW", 3)
+    pages = [[(f"oai:croris.hr:Publication/{2 * (10 * k + i)}", "2025-05-26") for i in range(1, 3)] for k in range(50)]
+    api = FakeApi(n=120, oai_pages=pages)
+    croris.CrorisRecords(first=date(2025, 5, 25), last=date(2025, 5, 27), session=api)
+    assert sum(1 for u, _ in api.calls if u == croris.OAI_URL) == 2  # 4 listed > 3: the other 48 pages go unlisted
+
+
+def test_an_outage_while_sizing_does_not_cut_the_walk_short():
+    api = FakeApi(n=250, outage=3)  # sizing's first probe and the walk's first asks all see 'Error'
+    assert len(list(croris.CrorisRecords(session=api, workers=2))) == 250
+
+
+def test_publications_added_during_the_walk_are_read_too():
+    api = FakeApi(n=250)
+    recs = croris.CrorisRecords(session=api, workers=2)
+    api.n = 330
+    assert len(list(recs)) == 330
+
+
+def test_walk_that_ends_before_the_newest_ids_fails():
+    recs = croris.CrorisRecords(session=FakeApi(n=250, created=[260, 400]), workers=2)
+    with pytest.raises(Exception, match="cut short"):
+        list(recs)
+
+
+def test_an_error_object_inside_the_list_is_not_read_as_an_empty_page():
+    api = FakeApi(n=250)
+    recs = croris.CrorisRecords(session=api, workers=2)
+    real_get = api.get
+    api.get = lambda url, params=None, timeout=None, headers=None: (
+        Resp(200, {"type": "BAD_REQUEST", "httpStatusCode": 400}) if url == croris.API_URL and params["pageNumber"] == 1
+        else real_get(url, params, timeout))
+    with pytest.raises(Exception, match="gave up"):
+        list(recs)
+
+
+def test_a_crash_inside_the_walk_is_never_an_index_error(monkeypatch):
+    recs = croris.CrorisRecords(session=FakeApi(n=250), workers=2)
+    monkeypatch.setattr(croris, "croris_record", lambda rec, stamp: [][0])
+    with pytest.raises(RuntimeError) as e:
+        next(recs)
+    assert "list index out of range" not in str(e.value)  # _iter_records_safe would skip it as one bad record
+
+
+def test_unpublished_conference_contributions_are_left_out():
+    api = FakeApi(n=5)
+    real_pub = api.pub
+    api.pub = lambda i: {**real_pub(i), "vrsta": "prilog sa skupa (neobjavljen)"} if i == 3 else real_pub(i)
+    got = [r.header.identifier for r in croris.CrorisRecords(session=api, workers=2)]
+    assert got == [f"oai:croris.hr:Publication/{2 * i}" for i in (1, 2, 4, 5)]
+
+
+def test_year_as_number_or_with_a_full_stop():
+    for y in (2015, "2015.", " 2015 "):
+        _, f = parse({**THESIS, "godina": y})
+        assert f["date"] == ["2015"]
+
+
+def test_daily_window_skips_a_few_records_that_wont_read_but_not_many():
+    pages = [[(f"oai:croris.hr:Publication/{2 * i}", "2026-12-03") for i in range(1, 31)]]
+    api = FakeApi(oai_pages=pages)
+    real_get = api.get
+    bad = {3, 4}
+    api.get = lambda url, params=None, timeout=None, headers=None: (
+        Resp(200, "Error") if url.startswith(croris.API_URL + "/") and int(url.rsplit("/", 1)[1]) in bad
+        else real_get(url, params, timeout))
+    assert len(list(croris.CrorisRecords(first=date(2026, 12, 3), last=date(2026, 12, 3), session=api))) == 28
+    bad.update(range(5, 20))
+    with pytest.raises(Exception, match="won't read"):
+        list(croris.CrorisRecords(first=date(2026, 12, 3), last=date(2026, 12, 3), session=api))
+
+
+def test_daily_window_never_takes_one_publication_for_another():
+    pages = [[("oai:croris.hr:Publication/20", "2026-12-03"), ("oai:croris.hr:Publication/22", "2026-12-03")]]
+    api = FakeApi(oai_pages=pages)
+    real_pub = api.pub
+    api.pub = lambda i: {**real_pub(i), "crosbiId": 99} if i == 11 else real_pub(i)
+    got = croris.CrorisRecords(first=date(2026, 12, 3), last=date(2026, 12, 3), session=api)
+    assert [r.header.identifier for r in got] == ["oai:croris.hr:Publication/20"]
+
+
+def test_rate_limit_waits_without_spending_tries():
+    api = FakeApi(n=150)
+    real_get = api.get
+    left = {"429": 7}
+
+    def get(url, params=None, timeout=None, headers=None):
+        if url == croris.API_URL and left["429"]:
+            left["429"] -= 1
+            return Resp(429, "Too many requests. Please try again later.")
+        return real_get(url, params, timeout)
+    api.get = get
+    assert len(list(croris.CrorisRecords(session=api, workers=2))) == 150  # 7 429s > ATTEMPTS, still read
+
+
+def test_oai_asks_for_xml_and_the_api_for_json():
+    seen = {}
+    api = FakeApi(oai_pages=[[("oai:croris.hr:Publication/20", "2026-12-03")]])
+    real_get = api.get
+
+    def get(url, params=None, timeout=None, headers=None):
+        seen[url] = headers["Accept"]
+        return real_get(url, params, timeout)
+    api.get = get
+    list(croris.CrorisRecords(first=date(2026, 12, 3), last=date(2026, 12, 3), session=api))
+    assert seen[croris.OAI_URL] == "text/xml"  # the feed answers 406 to anything else
+    assert "json" in seen[croris.API_URL + "/10"]

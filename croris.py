@@ -14,16 +14,23 @@ with its usual rules and its DOI and title-author keys attach it to works we alr
 - A daily window lists the publications the OAI feed stamped in it (ListIdentifiers, by day; ~550 a day in Dec 2026)
   and reads each from the API. A window listing more than BULK_WINDOW (CroRIS re-stamped its whole feed on 2025-05-26)
   is read as a whole walk instead, quicker than one request per record.
-- The OAI feed reports no deletions (deletedRecord=no); a listed record the API no longer serves is skipped.
+- The OAI feed reports no deletions (deletedRecord=no); a listed record the API no longer serves is skipped. Odd
+  OAI publication numbers are journals, not publications: skipped.
+- Unpublished conference contributions (a talk or poster with no published text: 5% of a 2,500-record sample, Dec 2026)
+  are left out: the record is a CV line, not a work anyone can read (SKIP_KINDS).
+- The API serves its pages in crosbiId order, so a publication added mid-walk lands on a later page; the walk reads on
+  past the page it sized until the API says 'Error' END_ASKS times running, then checks it reached the newest ids.
 """
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 from time import sleep, time
 from types import SimpleNamespace
 import logging
 import re
+import threading
 import xml.etree.ElementTree as ET
 
+from defusedxml.ElementTree import fromstring as safe_fromstring
 import requests
 from sickle.oaiexceptions import NoRecordsMatch
 
@@ -35,9 +42,13 @@ OAI_SET = "openaire_cris_publications"
 OAI_PREFIX = "oai_cerif_openaire"
 LANDING_URL = "https://www.croris.hr/crosbi/publikacija/resolve/croris/{}"  # the resolver CroRIS's own links use
 USER_AGENT = "OpenAlex/1.0 (+https://help.openalex.org/how-to/repositories/; mailto:support@openalex.org)"
+JSON = "application/hal+json, application/json"  # the API; the OAI feed answers text/xml only (406 otherwise)
 PAGE_SIZE = 100  # the API's maximum
 WORKERS = 4  # API requests in flight at once
 BULK_WINDOW = 20_000
+END_ASKS, END_WAIT = 3, 10  # 'Error' past the last page is believed after 3 asks, 10 s then 20 s apart
+NEWEST_CHECKED = 100  # a walk must reach the 100th-newest id the API lists as created last month
+MAX_SKIPPED = 0.01  # a daily window fails when more than this share of its records won't read (min 10)
 OAI_NS = "http://www.openarchives.org/OAI/2.0/"
 OAI_DC_NS = "http://www.openarchives.org/OAI/2.0/oai_dc/"
 DC_NS = "http://purl.org/dc/elements/1.1/"
@@ -45,7 +56,7 @@ OAI_ID = re.compile(r"^oai:croris\.hr:Publication/(\d+)$")
 DOI = re.compile(r"10\.\d{4,9}/\S+")
 # Characters XML 1.0 forbids: ElementTree writes them without complaint and the harvester's parser then rejects the
 # record (nva.py, 19 Nov 2026).
-XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff￾￿]")
+XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 # CROSBI's kind of work (vrsta) -> the info:eu-repo type Repo.py maps (repo_types.py). Its subtype (tip) tells theses
 # apart and marks review articles. Both Croatian strings follow as further dc:type values, the classifier's evidence.
@@ -59,8 +70,10 @@ EU_REPO_TYPE = {
     "prilog u knjizi": "info:eu-repo/semantics/bookPart",                       # chapter
 }
 THESIS_KIND = "ocjenski radovi"  # graded works: theses of every level, told apart by tip
+SKIP_KINDS = {"prilog sa skupa (neobjavljen)"}  # unpublished conference contribution: no text exists
 THESIS_TYPE = (  # tip prefix -> type, first match wins
-    ("doktorsk", "info:eu-repo/semantics/doctoralThesis"),   # doktorska disertacija
+    ("doktorsk", "info:eu-repo/semantics/doctoralThesis"),   # doktorski rad, doktorska disertacija
+    ("završni specijalist", "info:eu-repo/semantics/masterThesis"),  # postgraduate specialist thesis
     ("magistar", "info:eu-repo/semantics/masterThesis"),     # magistarski rad
     ("specijalist", "info:eu-repo/semantics/masterThesis"),  # specijalistički rad
     ("diplomsk", "info:eu-repo/semantics/masterThesis"),     # diplomski rad (Bologna master's)
@@ -136,7 +149,7 @@ def to_oai_record(rec, stamp):
         add("subject", kw)
     add("description", (_original(rec.get("sazeci")) or {}).get("naziv"))
     add("publisher", rec.get("izdavac"))
-    year = (rec.get("godina") or "").strip()
+    year = str(rec.get("godina") or "").strip().rstrip(".")
     if re.fullmatch(r"\d{4}", year):
         add("date", year)
     add("type", eu_repo_type(rec))
@@ -153,116 +166,210 @@ def to_oai_record(rec, stamp):
     return ET.tostring(record, encoding="unicode")
 
 
-def _is_json(r):
-    return r.text.lstrip().startswith("{")
+_END = object()  # the API's answer past its last page (also, alas, its answer to a failure)
+
+
+def _publications(r):
+    """A page's publications; None for anything else (an error object, a cut-off body), which is asked again."""
+    try:
+        pubs = r.json()["_embedded"]["publikacije"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return pubs if isinstance(pubs, list) and pubs else None
+
+
+def _page_or_end(r):
+    return _END if r.text.strip() == "Error" else _publications(r)
+
+
+def _publication(r):
+    try:
+        rec = r.json()
+    except ValueError:
+        return None
+    return rec if isinstance(rec, dict) and "crosbiId" in rec else None
+
+
+def _oai(r):
+    try:
+        return safe_fromstring(r.content)
+    except Exception:  # a cut-off or non-XML body: asked again
+        return None
+
+
+def _created_ids(r):
+    try:
+        ids = r.json()["_embedded"]["publikacijeIds"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return ids if isinstance(ids, list) else None
 
 
 class CrorisRecords:
     """Iterator over a first harvest (first=None) or a daily window, the stand-in for sickle's ListRecords result in
     EndpointHarvester.call_pmh_endpoint. `total` is known before the walk, as with an OAI feed's completeListSize; an
-    empty window raises NoRecordsMatch."""
+    empty window raises NoRecordsMatch. A failure raises out of next() (never as IndexError or AttributeError, which
+    _iter_records_safe would skip, reading the finished generator as the end of the feed)."""
 
     ATTEMPTS = 6
+    RATE_LIMITED = 8  # 429s in a row before giving up: ~25 min of waiting
+    _FAILED = object()
 
     def __init__(self, first=None, last=None, deadline=None, deadline_error=TimeoutError, session=None,
                  workers=WORKERS):
         self.deadline, self.deadline_error = deadline, deadline_error
         self.workers = workers
-        self.http = session or requests.Session()
-        self.http.headers.update({"User-Agent": USER_AGENT, "Accept": "application/hal+json, application/json"})
+        self._session, self._local = session, threading.local()
         today = datetime.now(timezone.utc).date()
         if first is None:
             self._gen = self._walk(today.isoformat())
             return
-        listed = self._list(first, last or today)
+        until = last or today
+        listed = self._list(first, until)
         if not listed:
-            raise NoRecordsMatch(f"CroRIS: no publications stamped in [{first}, {last}]")
+            raise NoRecordsMatch(f"CroRIS: no publications stamped in [{first}, {until}]")
         if len(listed) > BULK_WINDOW:
-            LOGGER.warning(f"CroRIS: {len(listed)} publications stamped in [{first}, {last}]: walking the whole API "
-                           f"instead of reading them one by one")
-            self._gen = self._walk(max(stamp for _, stamp in listed))
+            LOGGER.warning(f"CroRIS: over {BULK_WINDOW} publications stamped in [{first}, {until}]: walking the whole "
+                           f"API instead of reading them one by one")
+            self._gen = self._walk(until.isoformat()[:10])
         else:
             self.total = len(listed)
             self._gen = self._by_id(listed)
 
-    def _walk(self, stamp):
-        """Size the whole walk now (so `total` is known before it starts), then walk."""
-        last, on_last = self._last_page()
-        self.total = max(0, last - 1) * PAGE_SIZE + on_last
-        LOGGER.info(f"CroRIS: walking {last} pages ({self.total} publications) of the CROSBI API")
-        return self._walk_pages(last, stamp)
+    @property
+    def http(self):
+        """The injected session, else one per thread (requests.Session isn't safe to share across threads)."""
+        if self._session is not None:
+            return self._session
+        if not hasattr(self._local, "s"):
+            self._local.s = requests.Session()
+            self._local.s.headers.update({"User-Agent": USER_AGENT})
+        return self._local.s
 
     def _left(self):
         return None if self.deadline is None else self.deadline - time()
 
-    def _get(self, url, params=None, want=_is_json, missing_ok=False):
-        """One request, retried with backoff while the answer isn't the one asked for: the API answers a failure
-        (and a page past its end) with HTTP 200 and the bare text 'Error'. missing_ok: a 404 returns None."""
-        err = None
-        for attempt in range(self.ATTEMPTS):
+    def _sleep(self, seconds):
+        left = self._left()
+        if left is not None and left <= 0:
+            raise self.deadline_error("CroRIS: deadline reached")
+        sleep(seconds if left is None else max(0, min(seconds, left)))
+
+    def _get(self, url, params=None, parse=_publications, missing_ok=False, accept=JSON):
+        """One request, retried with backoff until parse() makes something of the answer (a failure often comes as
+        HTTP 200 with the bare text 'Error'). Returns parse's value; missing_ok: a 404 returns None. A 429 (the API
+        allows ~40 requests in a burst, Dec 2026; it sends no Retry-After) waits longer and isn't counted as a try,
+        up to RATE_LIMITED times running."""
+        err, attempt, limited = None, 0, 0
+        while attempt < self.ATTEMPTS:
             if (left := self._left()) is not None and left <= 0:
                 raise self.deadline_error("CroRIS: deadline reached")
             try:
-                r = self.http.get(url, params=params, timeout=(30, 180))
+                r = self.http.get(url, params=params, headers={"Accept": accept}, timeout=(30, 180))
                 if r.status_code == 404 and missing_ok:
                     return None
-                if r.status_code == 200 and want(r):
-                    return r
+                if r.status_code == 200 and (value := parse(r)) is not None:
+                    return value
                 err = f"HTTP {r.status_code}: {r.text[:120]!r}"
+                if r.status_code == 429 and limited < self.RATE_LIMITED:
+                    limited += 1
+                    LOGGER.warning(f"CroRIS rate-limited ({limited}): {url} {params or ''}")
+                    self._sleep(min(30 * 2 ** (limited - 1), 300))
+                    continue
                 if 400 <= r.status_code < 500 and r.status_code != 429:
                     raise requests.exceptions.HTTPError(err, response=r)
             except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
                 err = repr(e)
-            if attempt + 1 < self.ATTEMPTS:
-                LOGGER.warning(f"CroRIS retry {attempt + 1}: {url} {params or ''}: {err}")
-                wait = 5 * 2 ** attempt
-                sleep(wait if left is None else max(0, min(wait, self._left())))
+            attempt += 1
+            if attempt < self.ATTEMPTS:
+                LOGGER.warning(f"CroRIS retry {attempt}: {url} {params or ''}: {err}")
+                self._sleep(5 * 2 ** (attempt - 1))
         raise requests.exceptions.ConnectionError(f"CroRIS: gave up on {url} {params or ''}: {err}")
 
-    def _page_records(self, n):
-        """The publications on page n (1-based); [] past the end."""
-        r = self._get(API_URL, {"pageNumber": n, "pageSize": PAGE_SIZE}, want=lambda r: _is_json(r) or r.text.strip() == "Error")
-        return (r.json().get("_embedded") or {}).get("publikacije") or [] if _is_json(r) else []
+    @staticmethod
+    def _params(n):
+        return {"pageNumber": n, "pageSize": PAGE_SIZE}
+
+    def _page(self, n):
+        """Page n, inside the list: an 'Error' or an empty page is asked again (_get) before giving up."""
+        return self._get(API_URL, self._params(n))
+
+    def _probe(self, n):
+        """Page n, where the list may end: its publications, or [] once the API has said 'Error' END_ASKS times."""
+        for ask in range(END_ASKS):
+            value = self._get(API_URL, self._params(n), parse=_page_or_end)
+            if value is not _END:
+                return value
+            if ask + 1 < END_ASKS:
+                self._sleep(END_WAIT * 2 ** ask)
+        return []
 
     def _last_page(self):
-        """The API's last page and how many publications it holds: the API gives no total. Past the end it answers
-        'Error', which a failing request also answers, so each probe that says 'past the end' is asked again."""
+        """Roughly the API's last page and how many publications it holds (it gives no total), for `total` and to
+        know where the walk starts probing for the end. Two quick asks a probe: an undershoot only makes the walk
+        probe sooner, and the walk reads on to the API's confirmed end."""
+        def ask(n):
+            return self._get(API_URL, self._params(n), parse=_page_or_end) is not _END
+
         def exists(n):
-            return bool(self._page_records(n)) or bool(self._page_records(n))
+            return ask(n) or ask(n)
         if not exists(1):
-            return 0, 0
+            return 1, 0
         lo, hi = 1, 2
         while exists(hi):
             lo, hi = hi, hi * 2
         while lo + 1 < hi:  # exists(lo), not exists(hi)
             mid = (lo + hi) // 2
             lo, hi = (mid, hi) if exists(mid) else (lo, mid)
-        return lo, len(self._page_records(lo))
+        return lo, len(self._probe(lo))
 
-    def _page(self, n):
-        """Page n of the walk. A page inside the list that answers 'Error' is asked again (_get) before giving up."""
-        r = self._get(API_URL, {"pageNumber": n, "pageSize": PAGE_SIZE})
-        return (r.json().get("_embedded") or {}).get("publikacije") or []
+    def _newest_floor(self):
+        ids = sorted(self._get(f"{API_URL}/created-last-month", parse=_created_ids))
+        return ids[-min(NEWEST_CHECKED, len(ids))] if ids else 0
 
-    def _walk_pages(self, last, stamp):
-        """Every publication, page by page in order, `workers` pages in flight, each record stamped `stamp`.
+    def _walk(self, stamp):
+        """Size the walk now (so `total` is known before it starts), then walk."""
+        floor = self._newest_floor()
+        last, on_last = self._last_page()
+        self.total = (last - 1) * PAGE_SIZE + on_last
+        LOGGER.info(f"CroRIS: walking ~{last} pages ({self.total} publications) of the CROSBI API")
+        return self._walk_pages(last, stamp, floor)
+
+    def _walk_pages(self, last, stamp, floor):
+        """Every publication, page by page in order, 2 x workers pages in flight, each record stamped `stamp`. Pages
+        before `last` must hold publications; from `last` on, the walk reads until a short page or the API's
+        confirmed end, then checks it got as far as `floor` (an id created last month).
         shortcut: offset paging, so a publication deleted mid-walk shifts later pages by one and one record at a page
         boundary can be missed until it next changes; a few a walk at most (CroRIS deletes ~100 a month)."""
-        with ThreadPoolExecutor(max_workers=self.workers) as pool:
-            pending, nxt = {}, 1
-            for n in range(1, last + 1):
-                while nxt <= last and len(pending) < 2 * self.workers:
-                    pending[nxt] = pool.submit(self._page, nxt)
+        pool = ThreadPoolExecutor(max_workers=self.workers)
+        pending, n, nxt, last_id = {}, 1, 1, 0
+        try:
+            while True:
+                while len(pending) < 2 * self.workers:
+                    pending[nxt] = pool.submit(self._page if nxt < last else self._probe, nxt)
                     nxt += 1
-                yield from self._records(pending.pop(n).result(), stamp)
+                pubs = pending.pop(n).result()
+                yield from self._records(pubs, stamp)
+                if pubs:
+                    last_id = max(last_id, int(pubs[-1]["crosbiId"]))
+                if n >= last and len(pubs) < PAGE_SIZE:
+                    break
+                n += 1
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
+        if last_id < floor:
+            raise requests.exceptions.ConnectionError(
+                f"CroRIS: walk ended at page {n}, id {last_id}, before id {floor} (created last month): cut short")
+        LOGGER.info(f"CroRIS: walk read {n} pages, to id {last_id}")
 
     def _list(self, first, last):
-        """(identifier, datestamp) of each publication the OAI feed stamped from `first` to `last`, days inclusive."""
+        """(identifier, datestamp) of each publication the OAI feed stamped from `first` to `last`, days inclusive;
+        stops listing once past BULK_WINDOW."""
         params = {"verb": "ListIdentifiers", "metadataPrefix": OAI_PREFIX, "set": OAI_SET,
                   "from": first.isoformat()[:10], "until": last.isoformat()[:10]}
         out = []
         while True:
-            root = ET.fromstring(self._get(OAI_URL, params, want=lambda r: "<OAI-PMH" in r.text).content)
+            root = self._get(OAI_URL, params, parse=_oai, accept="text/xml")
             error = root.find(f"{{{OAI_NS}}}error")
             if error is not None:
                 if error.get("code") == "noRecordsMatch":
@@ -272,36 +379,49 @@ class CrorisRecords:
                 if h.get("status") != "deleted":
                     out.append((h.findtext(f"{{{OAI_NS}}}identifier"), h.findtext(f"{{{OAI_NS}}}datestamp")))
             token = root.find(f".//{{{OAI_NS}}}resumptionToken")
-            if token is None or not (token.text or "").strip():
+            if token is None or not (token.text or "").strip() or len(out) > BULK_WINDOW:
                 return out
             params = {"verb": "ListIdentifiers", "resumptionToken": token.text.strip()}
 
     def _one(self, cid):
-        r = self._get(f"{API_URL}/{cid}", missing_ok=True)
-        return None if r is None else r.json()
+        """Publication cid from the API; None if it has none; _FAILED if it won't read (counted, skipped)."""
+        try:
+            rec = self._get(f"{API_URL}/{cid}", parse=_publication, missing_ok=True)
+        except self.deadline_error:
+            raise
+        except requests.exceptions.RequestException as e:
+            LOGGER.warning(f"CroRIS: publication {cid} won't read: {e}")
+            return self._FAILED
+        if rec is not None and int(rec["crosbiId"]) != cid:
+            LOGGER.warning(f"CroRIS: asked for publication {cid}, got {rec['crosbiId']}")
+            return self._FAILED
+        return rec
 
     def _by_id(self, listed):
-        """The listed publications, read from the API `workers` at a time, in the order listed."""
-        ids = []
-        for ident, stamp in listed:
-            cid = crosbi_id(ident)
-            if cid is None:
-                LOGGER.warning(f"CroRIS: skipped {ident}: not a publication identifier")
-            else:
-                ids.append((cid, ident, stamp))
+        """The listed publications, read from the API `workers` at a time, in the order listed. A few that won't
+        read are skipped (read again when next stamped); more than MAX_SKIPPED of the window fails it."""
+        ids = [(cid, ident, stamp) for ident, stamp in dict.fromkeys(listed)
+               if (cid := crosbi_id(ident)) is not None]  # odd numbers are journals
+        allowed, failed = max(10, int(MAX_SKIPPED * len(ids))), 0
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             for start in range(0, len(ids), 50):
                 chunk = ids[start:start + 50]
                 for (cid, ident, stamp), rec in zip(chunk, pool.map(self._one, [c for c, _, _ in chunk])):
-                    if rec is None:
+                    if rec is self._FAILED:
+                        failed += 1
+                        if failed > allowed:
+                            raise requests.exceptions.ConnectionError(
+                                f"CroRIS: {failed} of {len(ids)} listed publications won't read")
+                    elif rec is None:
                         LOGGER.warning(f"CroRIS: skipped {ident}: the API has no publication {cid}")
                     else:
                         yield from self._records([rec], stamp)
 
     def _records(self, recs, stamp):
         for rec in recs:
-            # A generator that raises is finished, and the harvester's _iter_records_safe would read that as the end
-            # of the feed: skip a record that won't convert instead.
+            if (rec.get("vrsta") or "").strip().lower() in SKIP_KINDS:
+                continue
+            # A generator that raises is finished: skip a record that won't convert instead.
             try:
                 yield croris_record(rec, stamp)
             except (KeyError, TypeError, AttributeError, ValueError) as e:
@@ -311,4 +431,9 @@ class CrorisRecords:
         return self
 
     def __next__(self):
-        return next(self._gen)
+        try:
+            return next(self._gen)
+        except (IndexError, AttributeError) as e:
+            # _iter_records_safe skips these as one bad record, then reads the finished generator as the feed's end.
+            # The message leaves out the error's text, which that wrapper also matches ('list index out of range').
+            raise RuntimeError(f"CroRIS: harvest failed ({type(e).__name__})") from e
