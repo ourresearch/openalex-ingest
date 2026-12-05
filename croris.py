@@ -53,6 +53,7 @@ EU_REPO_TYPE = {
     "prilog u časopisu": "info:eu-repo/semantics/article",                      # journal contribution
     "prilog sa skupa (u zborniku)": "info:eu-repo/semantics/conferenceObject",  # conference paper in proceedings
     "prilog sa skupa (neobjavljen)": "info:eu-repo/semantics/conferenceObject",  # conference contribution, unpublished
+    "prilog sa skupa (u časopisu)": "info:eu-repo/semantics/conferenceObject",  # conference paper in a journal
     "autorska knjiga": "info:eu-repo/semantics/book",                           # authored book
     "urednička knjiga": "info:eu-repo/semantics/book",                          # edited book
     "prilog u knjizi": "info:eu-repo/semantics/bookPart",                       # chapter
