@@ -34,6 +34,8 @@ from defusedxml.ElementTree import fromstring as safe_fromstring
 import requests
 from sickle.oaiexceptions import NoRecordsMatch
 
+from nva import DC_NS, OAI_DC_NS, OAI_NS, USER_AGENT, XML_INVALID  # one copy of each, shared with the NVA reader
+
 LOGGER = logging.getLogger('openalex-ingest')  # common.py's logger, without importing common (it needs the database)
 
 API_URL = "https://www.croris.hr/crosbi-api/publikacija"
@@ -41,7 +43,6 @@ OAI_URL = "https://www.croris.hr/oai-pmh-api/"
 OAI_SET = "openaire_cris_publications"
 OAI_PREFIX = "oai_cerif_openaire"
 LANDING_URL = "https://www.croris.hr/crosbi/publikacija/resolve/croris/{}"  # the resolver CroRIS's own links use
-USER_AGENT = "OpenAlex/1.0 (+https://help.openalex.org/how-to/repositories/; mailto:support@openalex.org)"
 JSON = "application/hal+json, application/json"  # the API; the OAI feed answers text/xml only (406 otherwise)
 PAGE_SIZE = 100  # the API's maximum
 WORKERS = 4  # API requests in flight at once
@@ -49,14 +50,8 @@ BULK_WINDOW = 20_000
 END_ASKS, END_WAIT = 3, 10  # 'Error' past the last page is believed after 3 asks, 10 s then 20 s apart
 NEWEST_CHECKED = 100  # a walk must reach the 100th-newest id the API lists as created last month
 MAX_SKIPPED = 0.01  # a daily window fails when more than this share of its records won't read (min 10)
-OAI_NS = "http://www.openarchives.org/OAI/2.0/"
-OAI_DC_NS = "http://www.openarchives.org/OAI/2.0/oai_dc/"
-DC_NS = "http://purl.org/dc/elements/1.1/"
 OAI_ID = re.compile(r"^oai:croris\.hr:Publication/(\d+)$")
 DOI = re.compile(r"10\.\d{4,9}/\S+")
-# Characters XML 1.0 forbids: ElementTree writes them without complaint and the harvester's parser then rejects the
-# record (nva.py, 19 Nov 2026).
-XML_INVALID = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
 
 # CROSBI's kind of work (vrsta) -> the info:eu-repo type Repo.py maps (repo_types.py). Its subtype (tip) tells theses
 # apart and marks review articles. Both Croatian strings follow as further dc:type values, the classifier's evidence.
@@ -120,8 +115,7 @@ def _doi(value):
 
 def croris_record(rec, stamp):
     """What the harvester reads from a sickle Record: header.identifier, header.datestamp, raw."""
-    return SimpleNamespace(header=SimpleNamespace(identifier=oai_identifier(rec["crosbiId"]), datestamp=stamp,
-                                                  deleted=False),
+    return SimpleNamespace(header=SimpleNamespace(identifier=oai_identifier(rec["crosbiId"]), datestamp=stamp),
                            raw=to_oai_record(rec, stamp))
 
 
@@ -169,12 +163,18 @@ def to_oai_record(rec, stamp):
 _END = object()  # the API's answer past its last page (also, alas, its answer to a failure)
 
 
-def _publications(r):
-    """A page's publications; None for anything else (an error object, a cut-off body), which is asked again."""
+def _json(r, embedded=None):
+    """The body as JSON (or its _embedded[embedded]); None for an error object or a cut-off body, asked again."""
     try:
-        pubs = r.json()["_embedded"]["publikacije"]
+        body = r.json()
+        return body["_embedded"][embedded] if embedded else body
     except (ValueError, KeyError, TypeError):
         return None
+
+
+def _publications(r):
+    """A page's publications; anything else (an error object, an empty page) is asked again."""
+    pubs = _json(r, "publikacije")
     return pubs if isinstance(pubs, list) and pubs else None
 
 
@@ -183,10 +183,7 @@ def _page_or_end(r):
 
 
 def _publication(r):
-    try:
-        rec = r.json()
-    except ValueError:
-        return None
+    rec = _json(r)
     return rec if isinstance(rec, dict) and "crosbiId" in rec else None
 
 
@@ -198,18 +195,15 @@ def _oai(r):
 
 
 def _created_ids(r):
-    try:
-        ids = r.json()["_embedded"]["publikacijeIds"]
-    except (ValueError, KeyError, TypeError):
-        return None
+    ids = _json(r, "publikacijeIds")
     return ids if isinstance(ids, list) else None
 
 
 class CrorisRecords:
     """Iterator over a first harvest (first=None) or a daily window, the stand-in for sickle's ListRecords result in
     EndpointHarvester.call_pmh_endpoint. `total` is known before the walk, as with an OAI feed's completeListSize; an
-    empty window raises NoRecordsMatch. A failure raises out of next() (never as IndexError or AttributeError, which
-    _iter_records_safe would skip, reading the finished generator as the end of the feed)."""
+    empty window raises NoRecordsMatch. A failure raises out of next() and fails the harvest (API readers don't go
+    through _iter_records_safe, which would read a finished generator as the end of the feed)."""
 
     ATTEMPTS = 6
     RATE_LIMITED = 8  # 429s in a row before giving up: ~25 min of waiting
@@ -286,18 +280,15 @@ class CrorisRecords:
                 self._sleep(5 * 2 ** (attempt - 1))
         raise requests.exceptions.ConnectionError(f"CroRIS: gave up on {url} {params or ''}: {err}")
 
-    @staticmethod
-    def _params(n):
-        return {"pageNumber": n, "pageSize": PAGE_SIZE}
-
-    def _page(self, n):
-        """Page n, inside the list: an 'Error' or an empty page is asked again (_get) before giving up."""
-        return self._get(API_URL, self._params(n))
+    def _page(self, n, parse=_publications):
+        """Page n. Inside the list an 'Error' or an empty page is asked again (_get) before giving up; with
+        parse=_page_or_end, 'Error' comes back as _END."""
+        return self._get(API_URL, {"pageNumber": n, "pageSize": PAGE_SIZE}, parse=parse)
 
     def _probe(self, n):
         """Page n, where the list may end: its publications, or [] once the API has said 'Error' END_ASKS times."""
         for ask in range(END_ASKS):
-            value = self._get(API_URL, self._params(n), parse=_page_or_end)
+            value = self._page(n, _page_or_end)
             if value is not _END:
                 return value
             if ask + 1 < END_ASKS:
@@ -308,11 +299,8 @@ class CrorisRecords:
         """Roughly the API's last page and how many publications it holds (it gives no total), for `total` and to
         know where the walk starts probing for the end. Two quick asks a probe: an undershoot only makes the walk
         probe sooner, and the walk reads on to the API's confirmed end."""
-        def ask(n):
-            return self._get(API_URL, self._params(n), parse=_page_or_end) is not _END
-
         def exists(n):
-            return ask(n) or ask(n)
+            return any(self._page(n, _page_or_end) is not _END for _ in range(2))
         if not exists(1):
             return 1, 0
         lo, hi = 1, 2
@@ -345,7 +333,8 @@ class CrorisRecords:
         pending, n, nxt, last_id = {}, 1, 1, 0
         try:
             while True:
-                while len(pending) < 2 * self.workers:
+                # past `last`, one page at a time: each probe of the end asks 3 times, against a rate-limited API
+                while len(pending) < 2 * self.workers and (nxt < last or not pending):
                     pending[nxt] = pool.submit(self._page if nxt < last else self._probe, nxt)
                     nxt += 1
                 pubs = pending.pop(n).result()
@@ -372,7 +361,7 @@ class CrorisRecords:
             root = self._get(OAI_URL, params, parse=_oai, accept="text/xml")
             error = root.find(f"{{{OAI_NS}}}error")
             if error is not None:
-                if error.get("code") == "noRecordsMatch":
+                if error.get("code") == "noRecordsMatch" and "resumptionToken" not in params:
                     return out
                 raise requests.exceptions.HTTPError(f"CroRIS OAI error {error.get('code')}: {error.text}")
             for h in root.iter(f"{{{OAI_NS}}}header"):
@@ -387,8 +376,6 @@ class CrorisRecords:
         """Publication cid from the API; None if it has none; _FAILED if it won't read (counted, skipped)."""
         try:
             rec = self._get(f"{API_URL}/{cid}", parse=_publication, missing_ok=True)
-        except self.deadline_error:
-            raise
         except requests.exceptions.RequestException as e:
             LOGGER.warning(f"CroRIS: publication {cid} won't read: {e}")
             return self._FAILED
@@ -400,20 +387,20 @@ class CrorisRecords:
     def _by_id(self, listed):
         """The listed publications, read from the API `workers` at a time, in the order listed. A few that won't
         read are skipped (read again when next stamped); more than MAX_SKIPPED of the window fails it."""
-        ids = [(cid, ident, stamp) for ident, stamp in dict.fromkeys(listed)
+        ids = [(cid, stamp) for ident, stamp in dict.fromkeys(listed)
                if (cid := crosbi_id(ident)) is not None]  # odd numbers are journals
         allowed, failed = max(10, int(MAX_SKIPPED * len(ids))), 0
         with ThreadPoolExecutor(max_workers=self.workers) as pool:
             for start in range(0, len(ids), 50):
                 chunk = ids[start:start + 50]
-                for (cid, ident, stamp), rec in zip(chunk, pool.map(self._one, [c for c, _, _ in chunk])):
+                for (cid, stamp), rec in zip(chunk, pool.map(self._one, [c for c, _ in chunk])):
                     if rec is self._FAILED:
                         failed += 1
                         if failed > allowed:
                             raise requests.exceptions.ConnectionError(
                                 f"CroRIS: {failed} of {len(ids)} listed publications won't read")
                     elif rec is None:
-                        LOGGER.warning(f"CroRIS: skipped {ident}: the API has no publication {cid}")
+                        LOGGER.warning(f"CroRIS: skipped publication {cid}: the API no longer has it")
                     else:
                         yield from self._records([rec], stamp)
 
@@ -431,9 +418,4 @@ class CrorisRecords:
         return self
 
     def __next__(self):
-        try:
-            return next(self._gen)
-        except (IndexError, AttributeError) as e:
-            # _iter_records_safe skips these as one bad record, then reads the finished generator as the feed's end.
-            # The message leaves out the error's text, which that wrapper also matches ('list index out of range').
-            raise RuntimeError(f"CroRIS: harvest failed ({type(e).__name__})") from e
+        return next(self._gen)

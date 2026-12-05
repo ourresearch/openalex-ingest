@@ -2,7 +2,6 @@
 like the API's (trimmed copies of publications 972224 and 396474 as served on 4 Dec 2026)."""
 from datetime import date
 import json
-import xml.etree.ElementTree as ET
 
 import defusedxml.ElementTree as DefusedET
 import pytest
@@ -43,8 +42,7 @@ THESIS = {
 
 def parse(rec, stamp="2026-12-04"):
     xml = croris.to_oai_record(rec, stamp)
-    DefusedET.fromstring(xml)  # what save_batch does with every record
-    root = ET.fromstring(xml)
+    root = DefusedET.fromstring(xml)  # what save_batch does with every record
     dc = root.find(f"{OAI}metadata/{{{croris.OAI_DC_NS}}}dc")
     return root, {t: [e.text for e in dc.findall(f"{DC}{t}")] for t in
                   ("title", "creator", "contributor", "type", "identifier", "rights", "date", "language", "publisher",
@@ -128,14 +126,13 @@ class Resp:
 
 
 class FakeApi:
-    """Pages of `per_page` publications numbered 1..n; past the end the API's bare 'Error'. `flaky` pages answer
+    """Pages of PAGE_SIZE publications numbered 1..n; past the end the API's bare 'Error'. `flaky` pages answer
     'Error' once before answering. OAI: `oai_pages` lists of (identifier, datestamp), chained by resumption tokens."""
 
-    def __init__(self, n=250, per_page=100, flaky=(), oai_pages=None, gone=(), outage=0, created=None):
-        self.n, self.per_page, self.flaky, self.oai_pages, self.gone = n, per_page, set(flaky), oai_pages or [], set(gone)
+    def __init__(self, n=250, flaky=(), oai_pages=None, gone=(), outage=0, created=None):
+        self.n, self.flaky, self.oai_pages, self.gone = n, set(flaky), oai_pages or [], set(gone)
         self.outage = outage  # the next `outage` page requests answer 'Error', as the API does while failing
         self.created = created  # created-last-month ids; default the newest publication
-        self.headers = {}
         self.calls = []
 
     def pub(self, i):
@@ -154,7 +151,7 @@ class FakeApi:
             if p in self.flaky:
                 self.flaky.discard(p)
                 return Resp(200, "Error")
-            ids = range((p - 1) * self.per_page + 1, min(p * self.per_page, self.n) + 1)
+            ids = range((p - 1) * croris.PAGE_SIZE + 1, min(p * croris.PAGE_SIZE, self.n) + 1)
             if not ids:
                 return Resp(200, "Error")
             return Resp(200, {"_embedded": {"publikacije": [self.pub(i) for i in ids]}})
@@ -170,6 +167,15 @@ class FakeApi:
             token = f"<resumptionToken>{k + 1}</resumptionToken>" if k + 1 < len(self.oai_pages) else "<resumptionToken/>"
             return Resp(200, f'<OAI-PMH xmlns="{croris.OAI_NS}"><ListIdentifiers>{heads}{token}</ListIdentifiers></OAI-PMH>')
         raise AssertionError(url)
+
+
+def intercept(api, answer):
+    """Route api.get through answer(url, params, headers): a Resp to send instead, or None to let the fake answer."""
+    real_get = api.get
+
+    def get(url, params=None, timeout=None, headers=None):
+        return answer(url, params, headers) or real_get(url, params, timeout)
+    api.get = get
 
 
 @pytest.fixture(autouse=True)
@@ -189,10 +195,8 @@ def test_first_harvest_walks_every_page_in_order_and_sizes_it_first():
 def test_a_page_that_keeps_failing_inside_the_list_ends_the_run():
     api = FakeApi(n=250)
     recs = croris.CrorisRecords(session=api, workers=2)
-    api.flaky = {2}
-    real_get = api.get
-    api.get = lambda url, params=None, timeout=None, headers=None: (Resp(200, "Error") if url == croris.API_URL and params["pageNumber"] == 2
-                                                      else real_get(url, params, timeout))
+    intercept(api, lambda url, params, headers: Resp(200, "Error")
+              if url == croris.API_URL and params["pageNumber"] == 2 else None)
     with pytest.raises(Exception, match="gave up"):
         list(recs)
 
@@ -254,20 +258,19 @@ def test_walk_that_ends_before_the_newest_ids_fails():
 def test_an_error_object_inside_the_list_is_not_read_as_an_empty_page():
     api = FakeApi(n=250)
     recs = croris.CrorisRecords(session=api, workers=2)
-    real_get = api.get
-    api.get = lambda url, params=None, timeout=None, headers=None: (
-        Resp(200, {"type": "BAD_REQUEST", "httpStatusCode": 400}) if url == croris.API_URL and params["pageNumber"] == 1
-        else real_get(url, params, timeout))
+    intercept(api, lambda url, params, headers: Resp(200, {"type": "BAD_REQUEST", "httpStatusCode": 400}) if url == croris.API_URL and params["pageNumber"] == 1 else None)
     with pytest.raises(Exception, match="gave up"):
         list(recs)
 
 
-def test_a_crash_inside_the_walk_is_never_an_index_error(monkeypatch):
-    recs = croris.CrorisRecords(session=FakeApi(n=250), workers=2)
-    monkeypatch.setattr(croris, "croris_record", lambda rec, stamp: [][0])
-    with pytest.raises(RuntimeError) as e:
-        next(recs)
-    assert "list index out of range" not in str(e.value)  # _iter_records_safe would skip it as one bad record
+def test_a_list_lost_after_a_resumption_token_fails_the_window():
+    pages = [[(f"oai:croris.hr:Publication/{2 * i}", "2026-12-03") for i in range(1, 3)]] * 2
+    api = FakeApi(oai_pages=pages)
+    intercept(api, lambda url, params, headers: Resp(
+        200, f'<OAI-PMH xmlns="{croris.OAI_NS}"><error code="noRecordsMatch"/></OAI-PMH>')
+        if url == croris.OAI_URL and "resumptionToken" in params else None)
+    with pytest.raises(Exception, match="noRecordsMatch"):
+        croris.CrorisRecords(first=date(2026, 12, 3), last=date(2026, 12, 3), session=api)
 
 
 def test_unpublished_conference_contributions_are_left_out():
@@ -287,11 +290,8 @@ def test_year_as_number_or_with_a_full_stop():
 def test_daily_window_skips_a_few_records_that_wont_read_but_not_many():
     pages = [[(f"oai:croris.hr:Publication/{2 * i}", "2026-12-03") for i in range(1, 31)]]
     api = FakeApi(oai_pages=pages)
-    real_get = api.get
     bad = {3, 4}
-    api.get = lambda url, params=None, timeout=None, headers=None: (
-        Resp(200, "Error") if url.startswith(croris.API_URL + "/") and int(url.rsplit("/", 1)[1]) in bad
-        else real_get(url, params, timeout))
+    intercept(api, lambda url, params, headers: Resp(200, "Error") if url.startswith(croris.API_URL + "/") and int(url.rsplit("/", 1)[1]) in bad else None)
     assert len(list(croris.CrorisRecords(first=date(2026, 12, 3), last=date(2026, 12, 3), session=api))) == 28
     bad.update(range(5, 20))
     with pytest.raises(Exception, match="won't read"):
@@ -309,27 +309,15 @@ def test_daily_window_never_takes_one_publication_for_another():
 
 def test_rate_limit_waits_without_spending_tries():
     api = FakeApi(n=150)
-    real_get = api.get
-    left = {"429": 7}
-
-    def get(url, params=None, timeout=None, headers=None):
-        if url == croris.API_URL and left["429"]:
-            left["429"] -= 1
-            return Resp(429, "Too many requests. Please try again later.")
-        return real_get(url, params, timeout)
-    api.get = get
+    limited = iter([Resp(429, "Too many requests. Please try again later.")] * 7)
+    intercept(api, lambda url, params, headers: next(limited, None) if url == croris.API_URL else None)
     assert len(list(croris.CrorisRecords(session=api, workers=2))) == 150  # 7 429s > ATTEMPTS, still read
 
 
 def test_oai_asks_for_xml_and_the_api_for_json():
     seen = {}
     api = FakeApi(oai_pages=[[("oai:croris.hr:Publication/20", "2026-12-03")]])
-    real_get = api.get
-
-    def get(url, params=None, timeout=None, headers=None):
-        seen[url] = headers["Accept"]
-        return real_get(url, params, timeout)
-    api.get = get
+    intercept(api, lambda url, params, headers: seen.update({url: headers["Accept"]}))
     list(croris.CrorisRecords(first=date(2026, 12, 3), last=date(2026, 12, 3), session=api))
     assert seen[croris.OAI_URL] == "text/xml"  # the feed answers 406 to anything else
     assert "json" in seen[croris.API_URL + "/10"]

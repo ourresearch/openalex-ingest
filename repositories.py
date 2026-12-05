@@ -881,7 +881,9 @@ class EndpointHarvester:
             records_saved = 0
             records_set_aside = 0
 
-            listed = self._iter_records_safe(records)
+            # API readers (nva.py, croris.py) are generators: one that raises is finished, and _iter_records_safe
+            # would skip the error as one malformed record and then read the end of the feed (oxjob #2941).
+            listed = records if self.state.id in API_READ_ENDPOINTS else self._iter_records_safe(records)
             if self.state.id in CARRYOVER_ENDPOINTS:
                 listed = self._refetch_carried(my_sickle, listed)
             for record in listed:
