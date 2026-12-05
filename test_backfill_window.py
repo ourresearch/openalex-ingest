@@ -130,5 +130,72 @@ class Walk(unittest.TestCase):
         self.assertEqual((saved, s3.objects), ([], {}))
 
 
+
+CL = [(f"https://cyberleninka.ru/article/n/slug-{i}", f"2015-02-0{1 + i % 3}T06:00:00Z") for i in range(9)]
+
+
+class SkipHeld(unittest.TestCase):
+    """oxjob #2727: --skip-held saves only records whose slug OpenAlex lacks."""
+
+    def test_held_records_are_skipped_and_counted(self):
+        h, saved = harvester(batch_size=100)
+        s3 = FakeS3()
+        held = {B.held_hash(f"slug-{i}") for i in (0, 2, 3, 7)}
+        state = B.walk(h, FakeServer(CL), s3, KEY, FRM, UNTIL, held=held)
+        self.assertTrue(state["done"])
+        self.assertEqual(sorted(i for _, i in saved), sorted(CL[i][0] for i in (1, 4, 5, 6, 8)))
+        self.assertEqual((state["saved"], state["skipped"]), (5, 4))
+        self.assertEqual({d for d, _ in saved}, {"2015-02-01", "2015-02-02", "2015-02-03"})
+
+    def test_a_pdf_suffix_and_a_record_with_no_slug(self):
+        h, saved = harvester(batch_size=100)
+        recs = [("https://cyberleninka.ru/article/n/held-one.pdf", "2015-02-01T00:00:00Z"),
+                ("oai:elsewhere:42", "2015-02-01T00:00:00Z")]
+        state = B.walk(h, FakeServer(recs), FakeS3(), KEY, FRM, UNTIL, held={B.held_hash("held-one")})
+        self.assertEqual([i for _, i in saved], ["oai:elsewhere:42"])  # no key: saved
+        self.assertEqual(state["skipped"], 1)
+
+    def test_token_is_saved_every_few_pages_even_when_nothing_is_kept(self):
+        h, saved = harvester(batch_size=100)
+        s3 = FakeS3()
+        held = {B.held_hash(f"slug-{i}") for i in range(9)}
+        with self.assertRaises(B.LostList):  # lost at offset 6: the save after pages 1-2 holds
+            B.walk(h, FakeServer(CL, lose_at=6), s3, KEY, FRM, UNTIL, held=held, save_every_pages=2)
+        state = json.loads(s3.objects[KEY])
+        self.assertEqual((state["token"], state["saved"], state["skipped"]), ("w/4", 0, 4))
+        first = B.walk(h, FakeServer(CL), s3, KEY, FRM, UNTIL, held=held, save_every_pages=2, stop_at=1)
+        self.assertFalse(first["done"])  # stopped after one page; that page's progress is kept
+        self.assertEqual((first["token"], first["saved"], first["skipped"]), ("w/6", 0, 6))
+        second = B.walk(h, FakeServer(CL), s3, KEY, FRM, UNTIL, held=held, save_every_pages=2)
+        self.assertTrue(second["done"])
+        self.assertEqual((second["saved"], second["skipped"], saved), (0, 9, []))
+
+    def test_without_held_nothing_changes(self):
+        h, saved = harvester()
+        s3 = FakeS3()
+        state = B.walk(h, FakeServer(DAY), s3, KEY, FRM, UNTIL, save_every_pages=1)
+        self.assertNotIn("skipped", state)
+        self.assertEqual(len(saved), 7)
+
+    def test_min_interval_spaces_requests(self):
+        h, _ = harvester()
+        waits = []
+        real = B.sleep
+        B.sleep = waits.append
+        try:
+            B.walk(h, FakeServer(DAY), FakeS3(), KEY, FRM, UNTIL, min_interval=1.0)
+        finally:
+            B.sleep = real
+        self.assertEqual(len(waits), 4)  # one before each of the 4 pages
+        self.assertTrue(all(0 <= w <= 1.0 for w in waits))
+
+    def test_load_held_reads_gzip_hex(self):
+        import gzip as G
+        s3 = FakeS3()
+        s3.objects["k"] = G.compress(f"{B.held_hash('a'):016x}\n{B.held_hash('b'):016x}\n".encode())
+        held = B.load_held(s3, "k")
+        self.assertEqual((len(held), B.held_hash("a") in held, B.held_hash("b") in held, B.held_hash("c") in held),
+                         (2, True, True, False))
+
 if __name__ == "__main__":
     unittest.main()
