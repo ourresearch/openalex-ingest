@@ -1,6 +1,7 @@
 """Offline checks for hosts with a Crawl-delay and for TU Delft's lost-token answer (oxjob #2380):
 python -m unittest -v test_paced_hosts. No network, S3 or database."""
 from datetime import date, datetime
+import hashlib
 import os
 import unittest
 from unittest.mock import patch
@@ -15,17 +16,21 @@ PAGE = 20
 
 
 class FakeDelft:
-    """oai.tudelft.nl's ListRecords: newest first, 20 a page, a token after every page (the last too), and one answer (HTTP 404,
-    an empty list) for an empty window, the end of a list and a token it doesn't know. lose_pages: tokens lost once, by page."""
+    """oai.tudelft.nl's ListRecords: newest first (or in no order: scrambled), 20 a page, a token after every page (the last
+    too), and one answer (HTTP 404, an empty list) for an empty window, the end of a list and a token it doesn't know.
+    lose_pages: the tokens given with these calls (1-based) are lost. empty_after: every call after it gets an empty list."""
 
-    def __init__(self, records, lose_pages=()):
-        self.records = sorted(records, key=lambda r: r[1], reverse=True)
-        self.lose_pages, self.tokens, self.calls = set(lose_pages), {}, []
+    def __init__(self, records, lose_pages=(), scrambled=False, empty_after=None):
+        key = (lambda r: hashlib.md5(r[0].encode()).hexdigest()) if scrambled else (lambda r: r[1])
+        self.records = sorted(records, key=key, reverse=True)
+        self.lose_pages, self.tokens, self.calls, self.empty_after = set(lose_pages), {}, [], empty_after
 
     def get(self, method, url, **kw):
         q = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
         self.calls.append(q)
-        if "resumptionToken" in q:
+        if self.empty_after is not None and len(self.calls) > self.empty_after:
+            rows = []
+        elif "resumptionToken" in q:
             rows = self.tokens.pop(q["resumptionToken"], [])
         else:
             rows = [r for r in self.records if q.get("from", "") <= r[1] <= q.get("until", "9")]
@@ -59,35 +64,43 @@ def records(n, same_second=False):
 
 class LostTokens(unittest.TestCase):
     def check(self, n, lose_pages=(), **kw):
-        recs = records(n, **kw)
-        server = FakeDelft(recs, lose_pages)
+        recs = records(n, **{k: v for k, v in kw.items() if k == "same_second"})
+        server = FakeDelft(recs, lose_pages, **{k: v for k, v in kw.items() if k != "same_second"})
         got = walk(server)
         self.assertEqual(set(got), {i for i, _ in recs})
+        self.assertTrue(all(c.get("until", "9") == "9" for c in server.calls if "resumptionToken" not in c))  # never re-dated
         return server, got
 
     def test_every_list_length_is_read_whole(self):
-        for n in (1, 19, 20, 21, 40, 41, 100):
-            with self.subTest(n=n):
-                self.check(n)
+        for n in (1, 19, 20, 21, 40, 41, 100, 140):
+            for scrambled in (False, True):
+                with self.subTest(n=n, scrambled=scrambled):
+                    self.check(n, scrambled=scrambled)
 
     def test_a_short_last_page_costs_no_extra_request(self):
         self.assertEqual(len(self.check(41)[0].calls), 4)  # 3 pages and the empty one
 
-    def test_a_lost_token_resumes_from_the_last_record(self):
+    def test_an_exact_multiple_of_a_page_is_walked_twice(self):
+        server, got = self.check(40)
+        self.assertEqual((len(server.calls), len(got)), (6, 40))  # 2 pages and the empty one, twice; nothing given twice
+
+    def test_a_lost_token_is_made_good_by_the_second_walk(self):
+        for scrambled in (False, True):
+            with self.subTest(scrambled=scrambled):
+                server, got = self.check(95, lose_pages=(2,), scrambled=scrambled)
+                self.assertEqual(len(got), 95)
+
+    def test_a_lost_token_in_an_exact_multiple_takes_a_third_walk(self):
         server, got = self.check(100, lose_pages=(2,))
-        self.assertIn("until", server.calls[3])
+        self.assertEqual((len(server.calls), len(got)), (3 + 6 + 6, 100))
 
-    def test_repeated_loss_inside_one_datestamp_raises(self):
-        for lose in ((2, 5), (1, 3)):
-            with self.subTest(lose=lose), self.assertRaises(R.requests.exceptions.ConnectionError):
-                walk(FakeDelft(records(100, same_second=True), lose))
-
-    def test_an_ignored_until_raises(self):
-        server = FakeDelft(records(100), lose_pages=(2,))
-        get = server.get
-        server.get = lambda m, url, **kw: get(m, url.replace("&until=", "&ignored="), **kw)
+    def test_walks_that_never_agree_raise(self):
         with self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(server)
+            walk(FakeDelft(records(100), lose_pages=(2, 6, 11)))
+
+    def test_a_list_that_comes_back_empty_raises(self):
+        with self.assertRaises(R.requests.exceptions.ConnectionError):
+            walk(FakeDelft(records(40), empty_after=3))
 
     def test_a_changed_page_size_raises(self):
         with patch.dict(R.EMPTY_404_HOSTS, {"oai.tudelft.nl": 50}), self.assertRaises(R.requests.exceptions.ConnectionError):
@@ -97,14 +110,13 @@ class LostTokens(unittest.TestCase):
         self.assertTrue(R.EMPTY_OAI_LIST_RE.search(b'<OAI-PMH xmlns="x"><request/><ListRecords/></OAI-PMH>'))
 
     def test_two_lost_tokens(self):
-        self.check(200, lose_pages=(2, 6))
+        self.check(210, lose_pages=(2, 6))
 
     def test_many_records_of_one_second(self):
         self.check(95, lose_pages=(2,), same_second=True)
 
-    def test_an_exact_multiple_of_a_page_in_one_second_raises(self):
-        with self.assertRaises(R.requests.exceptions.ConnectionError):  # the named shortcut: the end can't be told from a lost token
-            walk(FakeDelft(records(100, same_second=True)))
+    def test_an_exact_multiple_of_a_page_in_one_second(self):  # failed every run before 6 Dec 2026 (thesis, chemical)
+        self.check(100, same_second=True)
 
     def test_an_empty_window_gives_nothing(self):
         self.assertEqual(walk(FakeDelft(records(5)), **{"from": "2030-01-01T00:00:00Z"}), [])

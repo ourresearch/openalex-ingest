@@ -1352,42 +1352,73 @@ class OSTIItemIterator(MyOAIItemIterator):
 
 
 class LostTokenItemIterator(MyOAIItemIterator):
-    """For EMPTY_404_HOSTS: a lost or expired resumption token looks exactly like the end of the list, so taking an empty page
-    at its word would end a walk halfway and let the checkpoint pass records nobody read. These lists come newest first and
-    only a list's last page is short. So an empty page after a full one is asked about again: the same request with 'until' =
-    the last record's datestamp, and the walk goes on from that answer (re-sent records have the same id and datestamp, which
-    the Repo pipeline keeps once). Each new 'until' must be older than the one before; a second empty page inside one
-    datestamp, a list not newest first or an 'until' the server ignored raises, so the checkpoint stays where it was.
-    shortcut: a list whose oldest datestamp holds an exact multiple of a page of records (20 in one second) can't be told from a lost
-    token and fails every time; walk it with another set or metadataPrefix if one ever shows up."""
+    """For EMPTY_404_HOSTS, which answer an empty window, the end of a list and an unknown or expired resumption token (TU Delft:
+    after ~15 minutes) alike, with HTTP 404 and an empty list. Only a list's last page is short, so an empty page after a short
+    one ends the list, and an empty page after a full one is either the end of a list whose length is an exact multiple of a page
+    or a lost token. Then the same request is walked again from the start, until a walk ends on a short page (it read the whole
+    list) or two walks in a row read the same records and both end on an empty page after a full one (a token lost at the same
+    record twice is no coincidence: the list holds an exact multiple of a page). Records a later walk finds that the first
+    missed are given out too (re-sent records have the same id and datestamp, which the Repo pipeline keeps once). After
+    MAX_WALKS walks that never agree it raises, so the checkpoint stays where it was.
+    It needs no date order on purpose: TU Delft's pages are only roughly newest first. The first version (4 Dec 2026) asked
+    again from the last record's datestamp, which assumes that order, and failed every run at the same record in three sets
+    (thesis, tudelft, chemical; 5-6 Dec, oxjob #2380)."""
+    MAX_WALKS = 3
     _page = ()          # (identifier, datestamp) of the records on the page last read
-    _asked_until = None
+    _given = None       # identifiers of the records given out so far
 
     def _next_response(self):
         on_token, previous = self.resumption_token is not None, self._page
         self._read_page()
-        short = len(previous) < EMPTY_404_HOSTS[urlparse(self.sickle.endpoint).hostname]
+        page_size = EMPTY_404_HOSTS[urlparse(self.sickle.endpoint).hostname]
+        short = len(previous) < page_size
         if on_token and short and self._page:
             raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint}: records after a short page, its page size changed")
         if not on_token or self._page or short:
             return
-        until = previous[-1][1]
-        if not until or previous[0][1] < until or (self._asked_until and until >= self._asked_until):
-            raise requests.exceptions.ConnectionError(
-                f"{self.sickle.endpoint}: empty page after a full one ending {previous[-1]}, can't tell the end from a lost token")
-        LOGGER.info(f"Empty page after a full one from {self.sickle.endpoint}: asking again up to {previous[-1]}")
-        self._asked_until = until
-        self.params = dict(self.params, until=until)
-        self.resumption_token = None
-        self._read_page()
-        if not self._page or self._page[0][1] > until:  # the last record itself is in this window
-            raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint} lost the list at {previous[-1]}")
+        self._walk_again(page_size, previous[-1])
 
     def _read_page(self):
         super()._next_response()
         ns = self.sickle.oai_namespace
         self._page = [(h.findtext(ns + 'identifier'), h.findtext(ns + 'datestamp'))
                       for h in self.oai_response.xml.iter(ns + 'header')]
+        if self._given is None:
+            self._given = set()
+        self._given.update(i for i, _ in self._page)
+
+    def _walk_again(self, page_size, last_record):
+        """The list ended on an empty page after a full one: walk it again (see the class) and give out what earlier walks missed."""
+        ns = self.sickle.oai_namespace
+        given, missed = set(self._given), {}
+        last_walk = frozenset(given)
+        for walk in range(2, self.MAX_WALKS + 1):
+            LOGGER.info(f"Empty page after a full one from {self.sickle.endpoint} after {len(last_walk)} records, ending "
+                        f"{last_record}: walk {walk} of the same list, to tell its end from a lost token")
+            self.resumption_token, ids, whole = None, set(), False
+            while True:
+                self._read_page()
+                for item in self.oai_response.xml.iterfind('.//' + ns + self.element):
+                    identifier = item.findtext('.//' + ns + 'identifier')
+                    ids.add(identifier)
+                    if identifier not in given:
+                        missed.setdefault(identifier, item)
+                if not self._page:  # after a full page, or the whole list came back empty: no proof either way
+                    break
+                if self.resumption_token is None or len(self._page) < page_size:
+                    whole = True
+                    break
+            if whole or (ids and ids == last_walk):
+                break
+            last_walk = frozenset(ids)
+        else:
+            raise requests.exceptions.ConnectionError(
+                f"{self.sickle.endpoint}: {self.MAX_WALKS} walks of one list each ended on an empty page after a full one and "
+                f"read different records; can't tell its end from a lost token")
+        LOGGER.info(f"{self.sickle.endpoint}: walk {walk} {'ended on a short page' if whole else 'read the same records'}; "
+                    f"{len(missed)} records the first walk missed")
+        self.resumption_token, self._page = None, ()
+        self._items = iter(list(missed.values()))
 
 
 # =============================================================================
