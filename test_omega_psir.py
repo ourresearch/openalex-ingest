@@ -82,6 +82,31 @@ DATASET = rec(
     '<dc:date>2024</dc:date>',
     id="UMB83d8", sets=("openaire_cris_products", "RESEARCH_DATA"))
 
+# Newer Omega-PSIR releases (University of Opole, SGH, SGGW; oxjob #2939) name each field's kind in `prefix` and put a
+# file's MIME type in `format`, the other way round from PPM. Trimmed from cris.sgh.waw.pl/oai, 6 Dec 2026.
+PREFIX_CHAPTER = rec(
+    '<dc:identifier prefix="id">SGH6ac6</dc:identifier><dc:type>book</dc:type>'
+    '<dc:identifier prefix="doi">10.1007/978-3-030-55277-0_1</dc:identifier>'
+    '<dc:identifier id="SGH75e5" prefix="file" format="application/pdf">https://cris.sgh.waw.pl/seam/resource/rest/'
+    'download/SGH75e5?entityId=SGH6ac6&amp;entityType=article</dc:identifier>'
+    '<dc:title>Financialization of the Economy Versus Fintech Processes in the Perspective of 2030</dc:title>'
+    '<dc:description prefix="abstract" xml:lang="en">The phenomenon of financialization is multifaceted.</dc:description>'
+    '<dc:description prefix="keywords" xml:lang="en">financialization, economy</dc:description>'
+    '<dc:description prefix="score">20</dc:description>'
+    '<dc:description prefix="collation">1-14</dc:description>'
+    '<dc:relation prefix="url">https://rd.springer.com/chapter/10.1007/978-3-030-55277-0_1</dc:relation>'
+    '<dc:identifier prefix="uri">https://cris.sgh.waw.pl/info/article/SGH6ac6/</dc:identifier>'
+    '<dc:creator id="SGH82c1">Piotr Staszkiewicz</dc:creator>'
+    '<dc:publisher prefix="publisherLocation">Cham</dc:publisher>'
+    '<dc:publisher>Springer</dc:publisher>'
+    '<dc:source prefix="date">2021</dc:source>'
+    '<dc:source prefix="book name">Digitalization in Finance and Accounting: 20th Annual Conference on Finance and '
+    'Accounting (ACFA 2019) Prague, Czech Republic</dc:source>'
+    '<dc:language prefix="code">en</dc:language>'
+    '<dc:language prefix="PL">angielski</dc:language>'
+    '<dc:language prefix="EN">English</dc:language>',
+    id="SGH6ac6")
+
 DELETED = ('<record xmlns="http://www.openarchives.org/OAI/2.0/"><header status="deleted">'
            '<identifier>UML3a4d</identifier><datestamp>2021-05-31T08:02:42Z</datestamp>'
            '<setSpec>BOOKS</setSpec></header></record>')
@@ -150,6 +175,19 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(f["type"], ["dataset"])
         self.assertEqual(f["identifier"], ["https://ppm.edu.pl/info/researchdata/UMB83d8/", "doi:10.18150/6QXRPF"])
         self.assertNotIn("description", f)
+
+    def test_kind_in_prefix(self):
+        f = fields(PREFIX_CHAPTER)
+        self.assertEqual(f["identifier"], ["https://cris.sgh.waw.pl/info/article/SGH6ac6/",
+                                           "doi:10.1007/978-3-030-55277-0_1"])  # no internal id, no file link
+        self.assertEqual(f["description"], ["The phenomenon of financialization is multifaceted."])
+        self.assertEqual(f["subject"], ["financialization, economy"])
+        self.assertEqual(f["type"], ["book chapter"])
+        self.assertEqual(f["source"], ["Digitalization in Finance and Accounting: 20th Annual Conference on Finance and "
+                                       "Accounting (ACFA 2019) Prague, Czech Republic"])
+        self.assertEqual(f["date"], ["2021"])
+        self.assertEqual(f["language"], ["en"])
+        self.assertEqual(f["publisher"], ["Springer"])
 
     def test_untouched(self):
         for xml in (DELETED, PLAIN_DC):

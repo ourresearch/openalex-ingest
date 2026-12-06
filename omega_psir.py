@@ -85,6 +85,11 @@ def normalise(record):
             continue
         name, fmt, prefix, text = c.tag[len(DCTERMS):], c.get("format"), c.get("prefix"), _text(c)
         plain = fmt is None and prefix is None
+        if prefix and (fmt is None or "/" in fmt):
+            # Newer Omega-PSIR releases (Opole, SGH, SGGW: oxjob #2939) name the field's kind in prefix ("doi", "uri",
+            # "abstract", "book name") and put a file's MIME type in format; PPM names it in format, keeps prefix for
+            # "date" and "score" and puts the MIME type there.
+            fmt = prefix
         if not text:
             continue
         if name == "title":
