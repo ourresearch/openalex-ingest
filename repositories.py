@@ -124,6 +124,11 @@ TIMEOUT_BY_URL_PART = {
     # Wageningen (library.wur.nl): some oai_openaire ListRecords pages took over 30 s through the egress proxy; its
     # first full harvest died there after 187,600 of ~394K records (oxjob #2429)
     'library.wur.nl/oai': (120, 300),
+    # UNICAMP (repositorio.unicamp.br/oai/artigo and /tese): every full 100-record ListRecords page takes 47-102 s, so
+    # first walks died on the 60 s read timeout and restarted daily (oxjob #1287 article feed, #3031 theses feed)
+    'repositorio.unicamp.br/oai': (REQUEST_TIMEOUT, 300),
+    # Liverpool EPrints: pages answer in 0.4-5 s, but some went past 60 s and ended its first walk (oxjob #1287)
+    'livrepository.liverpool.ac.uk/cgi/oai2': (REQUEST_TIMEOUT, 180),
 }
 # A plain 403 (not a Cloudflare challenge, which switches the endpoint to Zyte) paces the host
 # (one request every SLOW_HOST_INTERVAL s, doubling per further 403) and gets one retry after
