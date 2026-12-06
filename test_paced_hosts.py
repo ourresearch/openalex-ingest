@@ -49,6 +49,9 @@ class FakeDelft:
         return r
 
 
+DAY = {"from": "2026-01-01T00:00:00Z", "until": "2026-01-01T23:59:59Z"}
+
+
 def walk(server, url=URL, **args):
     with patch.object(R, "_tls_tolerant_request", server.get), patch.object(R, "host_rate_limiter", R.HostRateLimiter()), \
             patch.object(R, "sleep", lambda s: None):
@@ -66,9 +69,8 @@ class LostTokens(unittest.TestCase):
     def check(self, n, lose_pages=(), **kw):
         recs = records(n, **{k: v for k, v in kw.items() if k == "same_second"})
         server = FakeDelft(recs, lose_pages, **{k: v for k, v in kw.items() if k != "same_second"})
-        got = walk(server)
-        self.assertEqual(set(got), {i for i, _ in recs})
-        self.assertTrue(all(c.get("until", "9") == "9" for c in server.calls if "resumptionToken" not in c))  # never re-dated
+        got = walk(server, **DAY)
+        self.assertEqual(sorted(got), sorted({i for i, _ in recs}))  # each record once
         return server, got
 
     def test_every_list_length_is_read_whole(self):
@@ -80,27 +82,61 @@ class LostTokens(unittest.TestCase):
     def test_a_short_last_page_costs_no_extra_request(self):
         self.assertEqual(len(self.check(41)[0].calls), 4)  # 3 pages and the empty one
 
-    def test_an_exact_multiple_of_a_page_is_walked_twice(self):
+    def test_an_exact_multiple_of_a_page_is_walked_again_in_two_parts(self):
         server, got = self.check(40)
-        self.assertEqual((len(server.calls), len(got)), (6, 40))  # 2 pages and the empty one, twice; nothing given twice
+        self.assertEqual(len(server.calls), 3 + 3 + 2)  # 2 pages and the empty one; then parts of 21 and 19 (not 20 + 20)
 
-    def test_a_lost_token_is_made_good_by_the_second_walk(self):
-        for scrambled in (False, True):
-            with self.subTest(scrambled=scrambled):
-                server, got = self.check(95, lose_pages=(2,), scrambled=scrambled)
-                self.assertEqual(len(got), 95)
+    def test_a_lost_token_is_made_good(self):
+        for n, lose in ((95, (2,)), (100, (2,)), (100, (2, 5)), (400, (3, 9, 14))):
+            for scrambled in (False, True):
+                with self.subTest(n=n, lose=lose, scrambled=scrambled):
+                    self.check(n, lose_pages=lose, scrambled=scrambled)
 
-    def test_a_lost_token_in_an_exact_multiple_takes_a_third_walk(self):
-        server, got = self.check(100, lose_pages=(2,))
-        self.assertEqual((len(server.calls), len(got)), (3 + 6 + 6, 100))
+    def test_the_same_token_lost_twice_in_one_second_is_made_good(self):  # the outside review's counterexample
+        self.check(100, lose_pages=(2, 5), same_second=True)
 
-    def test_walks_that_never_agree_raise(self):
+    def test_one_second_whose_walks_never_agree_raises(self):
+        class Deeper(FakeDelft):  # every fresh walk loses its token one page later than the walk before
+            walks = 0
+
+            def get(self, method, url, **kw):
+                if "resumptionToken" not in url:
+                    Deeper.walks += 1
+                    self.lose_pages.add(len(self.calls) + 1 + Deeper.walks % 4)
+                return super().get(method, url, **kw)
         with self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(FakeDelft(records(100), lose_pages=(2, 6, 11)))
+            walk(Deeper(records(100, same_second=True)), **DAY)
+
+    def test_records_of_a_walk_that_proved_nothing_are_kept(self):  # second review: 40 -> 20 -> 20 must not drop the 40
+        self.check(100, lose_pages=(2, 5, 8, 11, 15, 18), same_second=True)
 
     def test_a_list_that_comes_back_empty_raises(self):
         with self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(FakeDelft(records(40), empty_after=3))
+            walk(FakeDelft(records(40, same_second=True), empty_after=3), **DAY)
+
+    def test_dates_ignored_raise(self):
+        server = FakeDelft(records(40))
+        get = server.get
+        server.get = lambda m, url, **kw: get(m, url.replace("&until=", "&ignored=").replace("&from=", "&ignored2="), **kw)
+        with self.assertRaises(R.requests.exceptions.ConnectionError):
+            walk(server, **DAY)
+
+    def test_no_dates_to_split_raises(self):
+        with self.assertRaises(R.requests.exceptions.ConnectionError):
+            walk(FakeDelft(records(40)))
+
+    def test_a_newer_version_found_by_a_part_is_given_too(self):
+        recs = records(40)
+        server = FakeDelft(recs)
+        get = server.get
+        def later(m, url, **kw):  # after the first walk, id0005 is stamped again inside the window
+            if len(server.calls) == 3:
+                server.records = sorted([r for r in server.records if r[0] != "id0005"] + [("id0005", "2026-01-01T00:00:45Z")],
+                                        key=lambda r: r[1], reverse=True)
+            return get(m, url, **kw)
+        server.get = later
+        got = walk(server, **DAY)
+        self.assertEqual(got.count("id0005"), 2)
 
     def test_a_changed_page_size_raises(self):
         with patch.dict(R.EMPTY_404_HOSTS, {"oai.tudelft.nl": 50}), self.assertRaises(R.requests.exceptions.ConnectionError):

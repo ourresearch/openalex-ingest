@@ -1355,70 +1355,131 @@ class LostTokenItemIterator(MyOAIItemIterator):
     """For EMPTY_404_HOSTS, which answer an empty window, the end of a list and an unknown or expired resumption token (TU Delft:
     after ~15 minutes) alike, with HTTP 404 and an empty list. Only a list's last page is short, so an empty page after a short
     one ends the list, and an empty page after a full one is either the end of a list whose length is an exact multiple of a page
-    or a lost token. Then the same request is walked again from the start, until a walk ends on a short page (it read the whole
-    list) or two walks in a row read the same records and both end on an empty page after a full one (a token lost at the same
-    record twice is no coincidence: the list holds an exact multiple of a page). Records a later walk finds that the first
-    missed are given out too (re-sent records have the same id and datestamp, which the Repo pipeline keeps once). After
-    MAX_WALKS walks that never agree it raises, so the checkpoint stays where it was.
-    It needs no date order on purpose: TU Delft's pages are only roughly newest first. The first version (4 Dec 2026) asked
-    again from the last record's datestamp, which assumes that order, and failed every run at the same record in three sets
-    (thesis, tudelft, chemical; 5-6 Dec, oxjob #2380)."""
+    or a lost token. Then the window is split at the median datestamp of what was read and each part is walked afresh, again
+    and again, until every part ends on a short page or empty from its first page: proof that it was read whole, whatever the
+    order of the pages. Records the parts give that the first walk did not (by identifier and datestamp, so a newer version or
+    a deletion is given too) are given out after it; re-sent records are kept once by the Repo pipeline.
+    shortcut: a single second that holds an exact multiple of a page can't be split; it is walked again (up to MAX_WALKS) and
+    taken as whole when two walks read the same records. A token lost at the same record of a one-second list twice is the risk
+    left; a raise anywhere leaves the checkpoint where it was.
+    Why not ask again from the last datestamp (the 4 Dec 2026 version): that assumes newest-first pages, TU Delft's are only
+    roughly in order, and three sets (thesis, tudelft, chemical) failed every run at the same record (5-6 Dec, oxjob #2380)."""
     MAX_WALKS = 3
     _page = ()          # (identifier, datestamp) of the records on the page last read
-    _given = None       # identifiers of the records given out so far
+    _given = None       # (identifier, datestamp) of every record given out so far
+    _pending = None
 
     def _next_response(self):
         on_token, previous = self.resumption_token is not None, self._page
         self._read_page()
-        page_size = EMPTY_404_HOSTS[urlparse(self.sickle.endpoint).hostname]
-        short = len(previous) < page_size
+        if self._given is None:
+            self._given = set()
+        self._given.update(self._page)
+        size = EMPTY_404_HOSTS[urlparse(self.sickle.endpoint).hostname]
+        short = len(previous) < size
         if on_token and short and self._page:
             raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint}: records after a short page, its page size changed")
         if not on_token or self._page or short:
             return
-        self._walk_again(page_size, previous[-1])
+        frm, until = self.params.get('from'), self.params.get('until')
+        if not (frm and until and 'T' in frm and 'T' in until):
+            raise requests.exceptions.ConnectionError(
+                f"{self.sickle.endpoint}: empty page after a full one ending {previous[-1]} in a list with no from/until to "
+                f"the second; can't tell its end from a lost token")
+        LOGGER.info(f"Empty page after a full one from {self.sickle.endpoint} after {len(self._given)} records, ending "
+                    f"{previous[-1]}: walking {frm} - {until} again in parts")
+        base, first = dict(self.params), sorted(d for _, d in self._given if d and frm <= d <= until)
+        self._pending = {}  # (identifier, datestamp) -> item of every record any later walk read that wasn't given out
+        self._split(base, _oai_second(frm), _oai_second(until), first, size, 0)
+        self.params, self.resumption_token, self._page = base, None, ()
+        missed, self._pending = self._pending, None
+        LOGGER.info(f"{self.sickle.endpoint}: {frm} - {until} read whole in parts; {len(missed)} records the first walk missed")
+        self._given.update(missed)
+        self._items = iter(list(missed.values()))
+
+    def _split(self, base, frm, until, datestamps, size, depth):
+        """Walk [frm, until] (whole seconds) in two parts, each until it is proven whole. The first split is at a record second
+        near the middle of what the first walk read (sorted `datestamps`, one per record); deeper ones halve the time, since a
+        walk cut by a lost token read only part of its window and its median would peel a few records a level."""
+        if frm >= until:
+            self._one_second(base, frm, size, bool(datestamps))
+            return
+        mid = (_split_second(frm, until, datestamps, size) if depth == 0
+               else frm + timedelta(seconds=(until - frm).total_seconds() // 2 + 1))
+        mid = min(max(mid, frm + timedelta(seconds=1)), until)
+        for a, b in ((frm, mid - timedelta(seconds=1)), (mid, until)):
+            seen = [d for d in datestamps if a <= _oai_second(d) <= b]
+            keys, whole = self._walk(base, a, b, size)
+            if whole and not keys and seen:
+                whole = False  # empty now, though an earlier walk read records here: no proof
+            if not whole:
+                self._split(base, a, b, sorted(seen + [d for i, d in set(keys) if d]), size, depth + 1)
+
+    def _one_second(self, base, second, size, read_before):
+        last = None
+        for _ in range(self.MAX_WALKS):
+            keys, whole = self._walk(base, second, second, size)
+            if (whole and (keys or not read_before)) or (keys and set(keys) == last):
+                return
+            last = set(keys)
+        raise requests.exceptions.ConnectionError(
+            f"{self.sickle.endpoint}: {self.MAX_WALKS} walks of the one second {second} each ended on an empty page after a full one "
+            f"and read different records; can't tell its end from a lost token")
+
+    def _walk(self, base, frm, until, size):
+        """One walk of [frm, until] from its first page: ([(identifier, datestamp)], whole). whole: it ended on a short page (the
+        page after it empty) or was empty from its first page. Every record not given out yet goes into _pending, whatever
+        the walk proves, so no record fetched is dropped."""
+        ns = self.sickle.oai_namespace
+        self.params = dict(base, **{'from': frm.strftime('%Y-%m-%dT%H:%M:%SZ'), 'until': until.strftime('%Y-%m-%dT%H:%M:%SZ')})
+        self.resumption_token, out, previous = None, [], None
+        while True:
+            self._read_page()
+            for item in self.oai_response.xml.iterfind('.//' + ns + self.element):
+                header = item if item.tag == ns + 'header' else item.find(ns + 'header')
+                key = (header.findtext(ns + 'identifier'), header.findtext(ns + 'datestamp'))
+                if key[1] and not self.params['from'] <= key[1][:19] + 'Z' <= self.params['until']:
+                    raise requests.exceptions.ConnectionError(
+                        f"{self.sickle.endpoint}: {key} is outside the window asked for, {self.params['from']} - "
+                        f"{self.params['until']}: the dates were ignored")
+                out.append(key)
+                if key not in self._given:
+                    self._pending.setdefault(key, item)
+            if previous is not None and len(previous) < size and self._page:
+                raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint}: records after a short page, its page size changed")
+            if not self._page:
+                return out, previous is None or len(previous) < size
+            if not (self.resumption_token and self.resumption_token.token):
+                return out, True
+            previous = self._page
 
     def _read_page(self):
         super()._next_response()
         ns = self.sickle.oai_namespace
         self._page = [(h.findtext(ns + 'identifier'), h.findtext(ns + 'datestamp'))
                       for h in self.oai_response.xml.iter(ns + 'header')]
-        if self._given is None:
-            self._given = set()
-        self._given.update(i for i, _ in self._page)
 
-    def _walk_again(self, page_size, last_record):
-        """The list ended on an empty page after a full one: walk it again (see the class) and give out what earlier walks missed."""
-        ns = self.sickle.oai_namespace
-        given, missed = set(self._given), {}
-        last_walk = frozenset(given)
-        for walk in range(2, self.MAX_WALKS + 1):
-            LOGGER.info(f"Empty page after a full one from {self.sickle.endpoint} after {len(last_walk)} records, ending "
-                        f"{last_record}: walk {walk} of the same list, to tell its end from a lost token")
-            self.resumption_token, ids, whole = None, set(), False
-            while True:
-                self._read_page()
-                for item in self.oai_response.xml.iterfind('.//' + ns + self.element):
-                    identifier = item.findtext('.//' + ns + 'identifier')
-                    ids.add(identifier)
-                    if identifier not in given:
-                        missed.setdefault(identifier, item)
-                if not self._page:  # after a full page, or the whole list came back empty: no proof either way
-                    break
-                if self.resumption_token is None or len(self._page) < page_size:
-                    whole = True
-                    break
-            if whole or (ids and ids == last_walk):
-                break
-            last_walk = frozenset(ids)
-        else:
-            raise requests.exceptions.ConnectionError(
-                f"{self.sickle.endpoint}: {self.MAX_WALKS} walks of one list each ended on an empty page after a full one and "
-                f"read different records; can't tell its end from a lost token")
-        LOGGER.info(f"{self.sickle.endpoint}: walk {walk} {'ended on a short page' if whole else 'read the same records'}; "
-                    f"{len(missed)} records the first walk missed")
-        self.resumption_token, self._page = None, ()
-        self._items = iter(list(missed.values()))
+
+def _split_second(frm, until, datestamps, size):
+    """Where to split [frm, until]: the record second nearest the middle of `datestamps` (sorted) that leaves neither part an
+    exact multiple of a page as last read, so each part most likely ends on a short page; the window's middle when none read."""
+    seconds = [s[:19] for s in datestamps]
+    n, best = len(seconds), None
+    for k in sorted(range(1, n), key=lambda k: abs(k - n // 2)):
+        if seconds[k] == seconds[k - 1]:
+            continue  # records of one second stay together
+        mid = _oai_second(seconds[k])
+        if not frm < mid <= until:
+            continue
+        best = best or mid
+        if k % size and (n - k) % size:
+            return mid
+    return best or frm + timedelta(seconds=(until - frm).total_seconds() // 2)
+
+
+def _oai_second(stamp):
+    """'2021-11-26T11:58:19Z' -> datetime(2021, 11, 26, 11, 58, 19)"""
+    return datetime.strptime(stamp[:19], '%Y-%m-%dT%H:%M:%S')
 
 
 # =============================================================================
