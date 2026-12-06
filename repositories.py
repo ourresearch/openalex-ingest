@@ -224,7 +224,17 @@ CARRYOVER_ENDPOINTS = {"asswjsx35xuxkrfsyfwn"}  # Cairn.info, oai.cairn.info/oai
 # Omega-PSIR feeds whose oai_dc puts its fields in the DCMI terms namespace and tells them apart by attributes (year in
 # dc:source prefix="date", a points score first in dc:description): omega_psir.normalise rewrites each record into the
 # Dublin Core Repo.py reads before it is saved (oxjob #2942). Before it, all 5.3M of the Platform's rows parsed untitled.
-OMEGA_PSIR_ENDPOINTS = {"xbp2fynxef69uwbyhpnn"}  # Polish Platform of Medical Research, ppm.edu.pl/oai
+OMEGA_PSIR_ENDPOINTS = {
+    "xbp2fynxef69uwbyhpnn",  # Polish Platform of Medical Research, ppm.edu.pl/oai
+    # oxjob #2939 wave 1 (its University of Opole canary reached repo_items untitled on 5 Dec); the five registered with
+    # ready_to_run false until Opole's re-walk passes end to end
+    "6irzd58p3gu9h7depurj",  # University of Opole, repo.uni.opole.pl/oai
+    "eqllhoxqvyx34r2y81v1",  # Warsaw University of Life Sciences (SGGW), bw.sggw.edu.pl/oai
+    "fak05iotao18ujytlwcv",  # Wroclaw University of Environmental and Life Sciences, bazawiedzy.upwr.edu.pl/oai
+    "rla44bbywndf2ndvs1m0",  # University of Agriculture in Krakow, repo.urk.edu.pl/oai
+    "4yj2eirars8uc4fwxttz",  # SGH Warsaw School of Economics, cris.sgh.waw.pl/oai
+    "ntgi5lhuodtpe4r2j5yi",  # Maria Curie-Sklodowska University, bazawiedzy.umcs.pl/oai
+}
 
 
 def s3_folder(endpoint):

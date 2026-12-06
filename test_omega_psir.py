@@ -189,6 +189,10 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(f["language"], ["en"])
         self.assertEqual(f["publisher"], ["Springer"])
 
+    def test_empty_format_is_no_format(self):
+        f = fields(PREFIX_CHAPTER.replace('prefix="doi"', 'prefix="doi" format=""'))
+        self.assertIn("doi:10.1007/978-3-030-55277-0_1", f["identifier"])
+
     def test_untouched(self):
         for xml in (DELETED, PLAIN_DC):
             el = ET.fromstring(xml)
@@ -220,7 +224,9 @@ class Doi(unittest.TestCase):
 class Scope(unittest.TestCase):
     def test_only_the_listed_endpoint(self):
         import repositories as R
-        self.assertEqual(R.OMEGA_PSIR_ENDPOINTS, {"xbp2fynxef69uwbyhpnn"})
+        self.assertEqual(R.OMEGA_PSIR_ENDPOINTS, {"xbp2fynxef69uwbyhpnn", "6irzd58p3gu9h7depurj", "eqllhoxqvyx34r2y81v1",
+                                                  "fak05iotao18ujytlwcv", "rla44bbywndf2ndvs1m0", "4yj2eirars8uc4fwxttz",
+                                                  "ntgi5lhuodtpe4r2j5yi"})
 
     def test_mixed_namespaces_untouched(self):
         mixed = ARTICLE.replace('<dc:subject>Penile Induration</dc:subject>',
