@@ -138,6 +138,9 @@ TIMEOUT_BY_URL_PART = {
 BLOCKED_RETRY_WAITS = (30,)
 # no 'Harvester' in the name: bad-bot filters read it as an email harvester (oxjob #2348, 117 of 143 blocking sites)
 USER_AGENT = 'OpenAlex/1.0 (+https://help.openalex.org/how-to/repositories/; mailto:support@openalex.org)'
+# Some DSpace 7+ servers negotiate the OAI feed on Accept and answer a browser-like Accept (Zyte sends one by default)
+# with an HTML rendering of the feed, which then fails as 'Invalid XML response' (oxjob #2306: 6 endpoints, ~83K works).
+OAI_HEADERS = {'User-Agent': USER_AGENT, 'Accept': 'text/xml, application/xml;q=0.9, */*;q=0.1'}
 # A dated ListRecords failing with one of these, while the same request without dates answers, means the server can't
 # filter by date (oxjob #2626): the run walks the feed undated and keeps what's new. Not timeouts: those servers are slow,
 # not refusing (CONTENTdm answered a dated request in 110 s; walking it undated took 25 min for 3 new records of 50,199).
@@ -1271,9 +1274,9 @@ class EndpointHarvester:
         url = f"{sickle.endpoint}?" + "&".join(f"{k}={v}" for k, v in dict(verb='ListRecords', **params).items())
         try:
             if sickle.fetch_via_zyte and zyte_available():
-                r = zyte_get(url, {'User-Agent': USER_AGENT})
+                r = zyte_get(url, OAI_HEADERS)
             else:
-                r = _tls_tolerant_request('get', url, headers={'User-Agent': USER_AGENT}, **sickle.request_args)
+                r = _tls_tolerant_request('get', url, headers=OAI_HEADERS, **sickle.request_args)
         except Exception:  # noqa: BLE001 - any failure means "no": the dated error stands
             return False
         return r.status_code == 200 and b'<OAI-PMH' in (r.content or b'')[:20000]
@@ -1713,7 +1716,7 @@ class MySickle(Sickle):
         LOGGER.warning(f"Stripped {blocks} PHP notice(s) before the XML declaration from {self.endpoint}")
 
     def harvest(self, **kwargs):
-        headers = {'User-Agent': USER_AGENT}
+        headers = OAI_HEADERS
         retry_wait = self.DEFAULT_RETRY_SECONDS
         attempt = 0
         blocked_attempts = 0
