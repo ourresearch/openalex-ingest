@@ -1,6 +1,6 @@
 """Offline checks for hosts with a Crawl-delay and for TU Delft's lost-token answer (oxjob #2380):
 python -m unittest -v test_paced_hosts. No network, S3 or database."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import hashlib
 import os
 import unittest
@@ -17,13 +17,21 @@ PAGE = 20
 
 class FakeDelft:
     """oai.tudelft.nl's ListRecords: newest first (or in no order: scrambled), 20 a page, a token after every page (the last
-    too), and one answer (HTTP 404, an empty list) for an empty window, the end of a list and a token it doesn't know.
+    too), and one answer (HTTP 404, an empty list) for an empty window, the end of a list and a token it doesn't know. from/until
+    pick records by the UTC day of their datestamp, from's day up to but not including until's (7 Dec 2026); by_day=False: a
+    server that reads them to the second, both ends included, the iterator's other path.
     lose_pages: the tokens given with these calls (1-based) are lost. empty_after: every call after it gets an empty list."""
 
-    def __init__(self, records, lose_pages=(), scrambled=False, empty_after=None):
+    def __init__(self, records, lose_pages=(), scrambled=False, empty_after=None, by_day=True):
         key = (lambda r: hashlib.md5(r[0].encode()).hexdigest()) if scrambled else (lambda r: r[1])
         self.records = sorted(records, key=key, reverse=True)
         self.lose_pages, self.tokens, self.calls, self.empty_after = set(lose_pages), {}, [], empty_after
+        self.by_day = by_day
+
+    def selects(self, q, stamp):
+        if self.by_day:
+            return q.get("from", "")[:10] <= stamp[:10] and ("until" not in q or stamp[:10] < q["until"][:10])
+        return q.get("from", "") <= stamp <= q.get("until", "9")
 
     def get(self, method, url, **kw):
         q = dict(p.split("=", 1) for p in url.split("?", 1)[1].split("&"))
@@ -33,7 +41,7 @@ class FakeDelft:
         elif "resumptionToken" in q:
             rows = self.tokens.pop(q["resumptionToken"], [])
         else:
-            rows = [r for r in self.records if q.get("from", "") <= r[1] <= q.get("until", "9")]
+            rows = [r for r in self.records if self.selects(q, r[1])]
         page, rest = rows[:PAGE], rows[PAGE:]
         body = "".join(f"<record><header><identifier>{i}</identifier><datestamp>{d}</datestamp></header><metadata><dc><title>T</title></dc></metadata></record>"
                        for i, d in page)
@@ -60,16 +68,35 @@ def walk(server, url=URL, **args):
         return [r.header.identifier for r in sickle.ListRecords(metadataPrefix="oai_dc", **args)]
 
 
-def records(n, same_second=False):
-    return [(f"id{i:04d}", f"2026-01-01T{i // 3600 * (not same_second):02d}:{i // 60 % 60 * (not same_second):02d}:"
-                           f"{i % 60 * (not same_second):02d}Z") for i in range(n)]
-
-
 class LostTokens(unittest.TestCase):
-    def check(self, n, lose_pages=(), **kw):
-        recs = records(n, **{k: v for k, v in kw.items() if k == "same_second"})
-        server = FakeDelft(recs, lose_pages, **{k: v for k, v in kw.items() if k != "same_second"})
-        got = walk(server, **DAY)
+    """TU Delft as it answers: windows go by whole days, so its records here lie a day apart (at scattered times of day) and
+    "one unit" is one day. LostTokensBySecond runs every check again on a server that reads windows to the second."""
+    by_day = True
+    window = {"from": "2026-01-01T00:00:00Z", "until": "2027-12-31T23:59:59Z"}
+
+    def setUp(self):
+        if not self.by_day:
+            p = patch.object(R, "DAY_WINDOW_HOSTS", set())
+            p.start()
+            self.addCleanup(p.stop)
+
+    def stamp(self, i, same_unit=False):
+        if self.by_day:
+            t = datetime(2026, 1, 1) + timedelta(days=0 if same_unit else i, seconds=i * 7919 % 86400)
+            return t.strftime("%Y-%m-%dT%H:%M:%SZ")
+        i *= not same_unit
+        return f"2026-01-01T{i // 3600:02d}:{i // 60 % 60:02d}:{i % 60:02d}Z"
+
+    def records(self, n, same_unit=False):
+        return [(f"id{i:04d}", self.stamp(i, same_unit)) for i in range(n)]
+
+    def server(self, recs, **kw):
+        return FakeDelft(recs, by_day=self.by_day, **kw)
+
+    def check(self, n, lose_pages=(), same_unit=False, **kw):
+        recs = self.records(n, same_unit)
+        server = self.server(recs, lose_pages=lose_pages, **kw)
+        got = walk(server, **self.window)
         self.assertEqual(sorted(got), sorted({i for i, _ in recs}))  # each record once
         return server, got
 
@@ -92,10 +119,10 @@ class LostTokens(unittest.TestCase):
                 with self.subTest(n=n, lose=lose, scrambled=scrambled):
                     self.check(n, lose_pages=lose, scrambled=scrambled)
 
-    def test_the_same_token_lost_twice_in_one_second_is_made_good(self):  # the outside review's counterexample
-        self.check(100, lose_pages=(2, 5), same_second=True)
+    def test_the_same_token_lost_twice_in_one_unit_is_made_good(self):  # the outside review's counterexample
+        self.check(100, lose_pages=(2, 5), same_unit=True)
 
-    def test_one_second_whose_walks_never_agree_raises(self):
+    def test_one_unit_whose_walks_never_agree_raises(self):
         class Deeper(FakeDelft):  # every fresh walk loses its token one page later than the walk before
             walks = 0
 
@@ -105,42 +132,41 @@ class LostTokens(unittest.TestCase):
                     self.lose_pages.add(len(self.calls) + 1 + Deeper.walks % 4)
                 return super().get(method, url, **kw)
         with self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(Deeper(records(100, same_second=True)), **DAY)
+            walk(Deeper(self.records(100, same_unit=True), by_day=self.by_day), **self.window)
 
     def test_records_of_a_walk_that_proved_nothing_are_kept(self):  # second review: 40 -> 20 -> 20 must not drop the 40
-        self.check(100, lose_pages=(2, 5, 8, 11, 15, 18), same_second=True)
+        self.check(100, lose_pages=(2, 5, 8, 11, 15, 18), same_unit=True)
 
     def test_a_list_that_comes_back_empty_raises(self):
         with self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(FakeDelft(records(40, same_second=True), empty_after=3), **DAY)
+            walk(self.server(self.records(40, same_unit=True), empty_after=3), **self.window)
 
     def test_dates_ignored_raise(self):
-        server = FakeDelft(records(40))
+        server = self.server(self.records(40))
         get = server.get
         server.get = lambda m, url, **kw: get(m, url.replace("&until=", "&ignored=").replace("&from=", "&ignored2="), **kw)
         with self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(server, **DAY)
+            walk(server, **self.window)
 
     def test_no_dates_to_split_raises(self):
         with self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(FakeDelft(records(40)))
+            walk(self.server(self.records(40)))
 
     def test_a_newer_version_found_by_a_part_is_given_too(self):
-        recs = records(40)
-        server = FakeDelft(recs)
+        server = self.server(self.records(40))
         get = server.get
         def later(m, url, **kw):  # after the first walk, id0005 is stamped again inside the window
             if len(server.calls) == 3:
-                server.records = sorted([r for r in server.records if r[0] != "id0005"] + [("id0005", "2026-01-01T00:00:45Z")],
+                server.records = sorted([r for r in server.records if r[0] != "id0005"] + [("id0005", self.stamp(45))],
                                         key=lambda r: r[1], reverse=True)
             return get(m, url, **kw)
         server.get = later
-        got = walk(server, **DAY)
+        got = walk(server, **self.window)
         self.assertEqual(got.count("id0005"), 2)
 
     def test_a_changed_page_size_raises(self):
         with patch.dict(R.EMPTY_404_HOSTS, {"oai.tudelft.nl": 50}), self.assertRaises(R.requests.exceptions.ConnectionError):
-            walk(FakeDelft(records(100)))
+            walk(self.server(self.records(100)))
 
     def test_self_closing_empty_list(self):
         self.assertTrue(R.EMPTY_OAI_LIST_RE.search(b'<OAI-PMH xmlns="x"><request/><ListRecords/></OAI-PMH>'))
@@ -148,18 +174,50 @@ class LostTokens(unittest.TestCase):
     def test_two_lost_tokens(self):
         self.check(210, lose_pages=(2, 6))
 
-    def test_many_records_of_one_second(self):
-        self.check(95, lose_pages=(2,), same_second=True)
+    def test_many_records_of_one_unit(self):
+        self.check(95, lose_pages=(2,), same_unit=True)
 
-    def test_an_exact_multiple_of_a_page_in_one_second(self):  # failed every run before 6 Dec 2026 (thesis, chemical)
-        self.check(100, same_second=True)
+    def test_an_exact_multiple_of_a_page_in_one_unit(self):  # failed every run before 6 Dec 2026 (thesis, chemical)
+        self.check(100, same_unit=True)
 
     def test_an_empty_window_gives_nothing(self):
-        self.assertEqual(walk(FakeDelft(records(5)), **{"from": "2030-01-01T00:00:00Z"}), [])
+        self.assertEqual(walk(self.server(self.records(5)), **{"from": "2030-01-01T00:00:00Z"}), [])
 
     def test_other_hosts_still_fail_on_404(self):
         with self.assertRaises(R.requests.exceptions.HTTPError), patch.object(R, "EMPTY_404_HOSTS", {}):
-            walk(FakeDelft([]))
+            walk(self.server([]))
+
+
+class LostTokensBySecond(LostTokens):
+    by_day = False
+    window = DAY
+
+
+class DayWindows(unittest.TestCase):
+    """TU Delft reads from/until as whole UTC days, until's day left out (7 Dec 2026, oxjob #2380)."""
+
+    def test_a_window_is_sent_as_whole_days(self):
+        self.assertEqual(R.day_window({"verb": "ListRecords", "from": "2020-08-07T16:56:10Z", "until": "2020-08-17T23:59:59Z"}),
+                         {"verb": "ListRecords", "from": "2020-08-07T00:00:00Z", "until": "2020-08-18T00:00:00Z"})
+        self.assertEqual(R.day_window({"from": "2020-12-31", "until": "2020-12-31"}), {"from": "2020-12-31", "until": "2021-01-01"})
+        self.assertEqual(R.day_window({"until": "0002-02-28T00:00:00Z"}), {"until": "0002-03-01T00:00:00Z"})
+        self.assertEqual(R.day_window({"verb": "ListRecords", "resumptionToken": "t1"}), {"verb": "ListRecords", "resumptionToken": "t1"})
+
+    def test_a_piece_keeps_its_last_day(self):  # every 30-day piece lost its last day before 7 Dec 2026
+        recs = [("aug07", "2020-08-07T07:58:37Z"), ("aug17", "2020-08-17T23:02:26Z"), ("aug18", "2020-08-18T07:34:50Z")]
+        server = FakeDelft(recs)
+        self.assertEqual(sorted(walk(server, **{"from": "2020-08-07T16:56:10Z", "until": "2020-08-17T23:59:59Z"})),
+                         ["aug07", "aug17"])
+        self.assertEqual((server.calls[0]["from"], server.calls[0]["until"]), ("2020-08-07T00:00:00Z", "2020-08-18T00:00:00Z"))
+
+    def test_parts_are_split_only_at_midnight(self):  # 7 Dec 2026: a part from 16:56:10 got that day's 07:58 record and raised
+        days = [datetime(2020, 8, 7), datetime(2020, 8, 8), datetime(2020, 8, 10)]
+        recs = [(f"r{d.day}-{i}", (d + timedelta(seconds=1000 * i + 7)).strftime("%Y-%m-%dT%H:%M:%SZ")) for d in days for i in range(40)]
+        server = FakeDelft(recs, scrambled=True)
+        got = walk(server, **{"from": "2020-07-19T00:00:00Z", "until": "2020-08-17T23:59:59Z"})
+        self.assertEqual(sorted(got), sorted(i for i, _ in recs))
+        self.assertTrue(all(c.get("from", "T00:00:00Z").endswith("T00:00:00Z") for c in server.calls))
+        self.assertEqual(len(server.calls), 62)  # first walk 7; halving to each full day, proved by one more walk that agrees
 
 
 class LostList(unittest.TestCase):
