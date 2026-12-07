@@ -57,5 +57,20 @@ class ZyteSessionExpiry(unittest.TestCase):
         self.assertEqual(post.call_count, 2)
 
 
+class ZytePlainHeaders(unittest.TestCase):
+    def test_accept_defaults_to_any_and_ua_is_kept(self):
+        """Zyte's default Accept is a browser's; negotiating DSpace servers answer it with HTML (oxjob #2306)."""
+        with patch.object(R.requests, "post", return_value=PLAIN) as post:
+            R.zyte_get("https://h.example/oai?verb=Identify", {"User-Agent": R.USER_AGENT})
+        sent = {h["name"]: h["value"] for h in post.call_args.kwargs["json"]["customHttpRequestHeaders"]}
+        self.assertEqual(sent, {"Accept": "*/*", "User-Agent": R.USER_AGENT})
+
+    def test_caller_accept_wins(self):
+        with patch.object(R.requests, "post", return_value=PLAIN) as post:
+            R.zyte_get("https://h.example/oai", {"Accept": "text/xml"})
+        sent = {h["name"]: h["value"] for h in post.call_args.kwargs["json"]["customHttpRequestHeaders"]}
+        self.assertEqual(sent, {"Accept": "text/xml"})
+
+
 if __name__ == "__main__":
     unittest.main()
