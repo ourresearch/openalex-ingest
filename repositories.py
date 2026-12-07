@@ -1275,7 +1275,7 @@ class EndpointHarvester:
     )
     def _answers_without_dates(self, sickle, params):
         """One ListRecords request without from/until and without retries: does the feed answer it? (oxjob #2626)"""
-        url = f"{sickle.endpoint}?" + "&".join(f"{k}={v}" for k, v in dict(verb='ListRecords', **params).items())
+        url = oai_get_url(sickle.endpoint, dict(verb='ListRecords', **params))
         try:
             if sickle.fetch_via_zyte and zyte_available():
                 r = zyte_get(url, {'User-Agent': USER_AGENT})
@@ -1673,6 +1673,14 @@ def _zyte_plain(url: str, headers: dict, session_id: Optional[str] = None) -> re
     return response
 
 
+def oai_get_url(endpoint, params):
+    """The GET URL for one OAI-PMH request. A base URL that already carries a query string (a WordPress plugin's
+    https://ijlsss.com/?ijlsss_oai=1, oxjob #954) takes the verb after '&': a second '?' folds the verb into that
+    parameter's value, and the site answers its homepage instead of the feed."""
+    sep = "" if endpoint.endswith(("?", "&")) else "&" if "?" in endpoint else "?"
+    return endpoint + sep + "&".join(f"{k}={v}" for k, v in params.items())
+
+
 class MySickle(Sickle):
     """Custom Sickle client with retry logic and special handling."""
 
@@ -1777,8 +1785,7 @@ class MySickle(Sickle):
             try:
                 host_rate_limiter.pace(self.endpoint)
                 if self.http_method == 'GET':
-                    payload_str = "&".join(f"{k}={v}" for k, v in kwargs.items())
-                    url = f"{self.endpoint}?{payload_str}"
+                    url = oai_get_url(self.endpoint, kwargs)
                     if "doaj.org" in self.endpoint:
                         doaj_api_key = os.getenv("DOAJ_API_KEY")
                         if doaj_api_key:
