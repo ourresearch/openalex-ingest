@@ -1399,28 +1399,31 @@ class LostTokenItemIterator(MyOAIItemIterator):
         unit = self._unit = ONE_DAY if urlparse(self.sickle.endpoint).hostname in DAY_WINDOW_HOSTS else timedelta(seconds=1)
         if not (frm and until and (unit == ONE_DAY or ('T' in frm and 'T' in until))):
             raise requests.exceptions.ConnectionError(
-                f"{self.sickle.endpoint}: empty page after a full one ending {previous[-1]} in a list with no from/until to "
-                f"the second; can't tell its end from a lost token")
+                f"{self.sickle.endpoint}: empty page after a full one ending {previous[-1]} in a list with no from/until "
+                f"{'' if unit == ONE_DAY else 'to the second'}; can't tell its end from a lost token")
         LOGGER.info(f"Empty page after a full one from {self.sickle.endpoint} after {len(self._given)} records, ending "
                     f"{previous[-1]}: walking {frm} - {until} again in parts")
         lo, hi = _oai_unit(frm, unit), _oai_unit(until, unit)
         base, first = dict(self.params), sorted(d for _, d in self._given if d and lo <= _oai_unit(d, unit) <= hi)
         self._pending = {}  # (identifier, datestamp) -> item of every record any later walk read that wasn't given out
-        self._split(base, lo, hi, first, size, 0, prior=set(self._given))
+        self._split(base, lo, hi, first, size, 0)
         self.params, self.resumption_token, self._page = base, None, ()
         missed, self._pending = self._pending, None
         LOGGER.info(f"{self.sickle.endpoint}: {frm} - {until} read whole in parts; {len(missed)} records the first walk missed")
         self._given.update(missed)
         self._items = iter(list(missed.values()))
 
-    def _split(self, base, frm, until, datestamps, size, depth, prior=None):
+    def _unit_name(self):
+        return 'day' if self._unit == ONE_DAY else 'second'
+
+    def _split(self, base, frm, until, datestamps, size, depth):
         """Walk [frm, until] (whole units: seconds, or days at DAY_WINDOW_HOSTS) in two parts, each until it is proven whole.
         The first split is at a record unit near the middle of what the first walk read (sorted `datestamps`, one per record);
         deeper ones halve the time, since a walk cut by a lost token read only part of its window and its median would peel
-        a few records a level. prior: the (identifier, datestamp) of the walk of just [frm, until] that proved nothing."""
+        a few records a level."""
         unit = self._unit
         if frm >= until:
-            self._one_unit(base, frm, size, bool(datestamps), prior)
+            self._one_unit(base, frm, size, bool(datestamps))
             return
         mid = (_split_point(frm, until, datestamps, size, unit) if depth == 0
                else frm + unit * ((until - frm) // unit // 2 + 1))
@@ -1431,17 +1434,25 @@ class LostTokenItemIterator(MyOAIItemIterator):
             if whole and not keys and seen:
                 whole = False  # empty now, though an earlier walk read records here: no proof
             if not whole:
-                self._split(base, a, b, sorted(seen + [d for i, d in set(keys) if d]), size, depth + 1, set(keys))
+                self._split(base, a, b, sorted(seen + [d for i, d in set(keys) if d]), size, depth + 1)
 
-    def _one_unit(self, base, start, size, read_before, last=None):
-        """last: the records of a walk of this unit already made, which the next walk may agree with."""
+    def _one_unit(self, base, start, size, read_before):
+        """Fresh walks of one unit until one ends short or two read the same records. Never counts the walk that found the
+        unit ambiguous: two token losses at the same page would agree (outside review, 7 Dec 2026). A day taken on agreement
+        is logged: TU Delft's tokens last ~15 minutes from issue (a 5,179-record list walked whole), so agreement is a lost
+        token twice at one page, or a list that ends on a whole page."""
+        last = None
         for _ in range(self.MAX_WALKS):
             keys, whole = self._walk(base, start, start, size)
-            if (whole and (keys or not read_before)) or (keys and set(keys) == last):
+            if whole and (keys or not read_before):
+                return
+            if keys and set(keys) == last:
+                LOGGER.warning(f"{self.sickle.endpoint}: {start} ({self._unit_name()}) taken as whole: two walks read the same "
+                               f"{len(last)} records, each ending on an empty page after a full one")
                 return
             last = set(keys)
         raise requests.exceptions.ConnectionError(
-            f"{self.sickle.endpoint}: {self.MAX_WALKS} walks of the one {'day' if self._unit == ONE_DAY else 'second'} "
+            f"{self.sickle.endpoint}: {self.MAX_WALKS} walks of the one {self._unit_name()} "
             f"{start} each ended on an empty page after a full one and read different records; can't tell its end from a lost "
             f"token")
 
@@ -1450,15 +1461,18 @@ class LostTokenItemIterator(MyOAIItemIterator):
         page (the page after it empty) or was empty from its first page. Every record not given out yet goes into _pending,
         whatever the walk proves, so no record fetched is dropped."""
         ns, unit = self.sickle.oai_namespace, self._unit
-        self.params = dict(base, **{'from': format_oai_datestamp(frm, 'T'),
-                                    'until': format_oai_datestamp(until + unit - timedelta(seconds=1), 'T')})
+        self.params = dict(base, **{'from': format_oai_datestamp(frm, base['from']),
+                                    'until': format_oai_datestamp(until + (unit - timedelta(seconds=1)), base['until'])})
+        # a day window goes out as until=<the next midnight> (day_window); a server that reads it as '<=' may add records
+        # stamped on that very second
+        edge = format_oai_datestamp(until + unit, 'T')[:19] if unit == ONE_DAY else None
         self.resumption_token, out, previous = None, [], None
         while True:
             self._read_page()
             for item in self.oai_response.xml.iterfind('.//' + ns + self.element):
                 header = item if item.tag == ns + 'header' else item.find(ns + 'header')
                 key = (header.findtext(ns + 'identifier'), header.findtext(ns + 'datestamp'))
-                if key[1] and not frm <= _oai_unit(key[1], unit) <= until:
+                if key[1] and not frm <= _oai_unit(key[1], unit) <= until and key[1][:19] != edge:
                     raise requests.exceptions.ConnectionError(
                         f"{self.sickle.endpoint}: {key} is outside the window asked for, {self.params['from']} - "
                         f"{self.params['until']}: the dates were ignored")
@@ -1501,9 +1515,13 @@ def _split_point(frm, until, datestamps, size, unit):
 def _oai_unit(stamp, unit):
     """The start of the second (or day, when unit is ONE_DAY) a datestamp falls in: '2021-11-26T11:58:19Z' -> datetime(2021,
     11, 26, 11, 58, 19), or datetime(2021, 11, 26) by day; a date-only stamp is its midnight."""
-    if unit == ONE_DAY or 'T' not in stamp:
-        return datetime.strptime(stamp[:10], '%Y-%m-%d')
-    return datetime.strptime(stamp[:19], '%Y-%m-%dT%H:%M:%S')
+    stamp = stamp.strip()
+    try:
+        if unit == ONE_DAY or 'T' not in stamp:
+            return datetime.strptime(stamp[:10], '%Y-%m-%d')
+        return datetime.strptime(stamp[:19], '%Y-%m-%dT%H:%M:%S')
+    except ValueError:
+        raise requests.exceptions.ConnectionError(f"unreadable datestamp {stamp!r}") from None
 
 
 def day_window(params):

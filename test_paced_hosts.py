@@ -122,6 +122,11 @@ class LostTokens(unittest.TestCase):
     def test_the_same_token_lost_twice_in_one_unit_is_made_good(self):  # the outside review's counterexample
         self.check(100, lose_pages=(2, 5), same_unit=True)
 
+    def test_the_same_token_lost_twice_in_a_one_unit_window_is_made_good(self):  # second outside review, 7 Dec 2026
+        recs = self.records(100, same_unit=True)
+        window = DAY if self.by_day else {"from": "2026-01-01T00:00:00Z", "until": "2026-01-01T00:00:00Z"}
+        self.assertEqual(sorted(walk(self.server(recs, lose_pages=(2, 5)), **window)), sorted(i for i, _ in recs))
+
     def test_one_unit_whose_walks_never_agree_raises(self):
         class Deeper(FakeDelft):  # every fresh walk loses its token one page later than the walk before
             walks = 0
@@ -210,6 +215,14 @@ class DayWindows(unittest.TestCase):
                          ["aug07", "aug17"])
         self.assertEqual((server.calls[0]["from"], server.calls[0]["until"]), ("2020-08-07T00:00:00Z", "2020-08-18T00:00:00Z"))
 
+    def test_a_record_on_the_midnight_sent_as_until_is_taken(self):  # a server reading until=<next midnight> as '<='
+        class Inclusive(FakeDelft):
+            def selects(self, q, stamp):
+                return super().selects(q, stamp) or ("until" in q and stamp[:19] == q["until"][:19])
+        recs = [(f"r{i}", f"2020-08-07T{i // 4:02d}:{i % 4 * 15:02d}:00Z") for i in range(39)] + [("mid", "2020-08-08T00:00:00Z")]
+        got = walk(Inclusive(recs), **{"from": "2020-08-07T00:00:00Z", "until": "2020-08-07T23:59:59Z"})
+        self.assertEqual(sorted(got), sorted(i for i, _ in recs))  # 40, a whole page twice: the day is walked again
+
     def test_parts_are_split_only_at_midnight(self):  # 7 Dec 2026: a part from 16:56:10 got that day's 07:58 record and raised
         days = [datetime(2020, 8, 7), datetime(2020, 8, 8), datetime(2020, 8, 10)]
         recs = [(f"r{d.day}-{i}", (d + timedelta(seconds=1000 * i + 7)).strftime("%Y-%m-%dT%H:%M:%SZ")) for d in days for i in range(40)]
@@ -217,7 +230,7 @@ class DayWindows(unittest.TestCase):
         got = walk(server, **{"from": "2020-07-19T00:00:00Z", "until": "2020-08-17T23:59:59Z"})
         self.assertEqual(sorted(got), sorted(i for i, _ in recs))
         self.assertTrue(all(c.get("from", "T00:00:00Z").endswith("T00:00:00Z") for c in server.calls))
-        self.assertEqual(len(server.calls), 62)  # first walk 7; halving to each full day, proved by one more walk that agrees
+        self.assertEqual(len(server.calls), 71)  # first walk 7; halving to each full day, proved by two fresh walks that agree
 
 
 class LostList(unittest.TestCase):
