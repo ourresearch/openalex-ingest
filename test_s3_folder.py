@@ -2,6 +2,7 @@
 import os
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault("SOURCES_DATABASE_URL", "postgresql://test:test@127.0.0.1:1/test")
 
@@ -34,6 +35,16 @@ class S3Folder(unittest.TestCase):
     def test_own_folder_wins(self):
         self.assertEqual(R.s3_folder(ep("hal_tei", "xml-tei")), "hal-tei")
         self.assertEqual(R.s3_folder(ep("irdb_nii_ac_jp", "jpcoar_2.0")), "irdb")
+
+    def test_held_endpoint_goes_under_held(self):
+        # oxjob #3127: nothing in production reads held/
+        self.assertEqual(R.s3_folder(ep("094c7585538cba87263", "oai_dc")), "held/repositories/094c7585538cba87263")
+
+    def test_held_wraps_every_route(self):
+        with patch.object(R, "HELD_ENDPOINTS", {"hal_tei", "83acdeb0a2b75a2e162"}):
+            self.assertEqual(R.s3_folder(ep("hal_tei", "xml-tei")), "held/hal-tei")
+            self.assertEqual(R.s3_folder(ep("83acdeb0a2b75a2e162", "oai_openaire")),
+                             "held/openaire-trial/83acdeb0a2b75a2e162")
 
 
 class BatchBytes(unittest.TestCase):

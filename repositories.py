@@ -249,13 +249,25 @@ OMEGA_PSIR_ENDPOINTS = {
 }
 
 
+# Endpoints whose files go under held/<their usual folder>/, which nothing in production reads (a sibling of
+# OPENAIRE_TRIAL_FOLDER, which stages oai_openaire feeds the same way). A release copies the records that passed a check
+# to the usual folder; the endpoint stays here until its ongoing records pass the same check on their way in.
+# Project MUSE (oxjob #3127): its OAI records carry no DOI, and two in three of its new books already have a visible
+# OpenAlex copy, so unchecked records would land as visible duplicates.
+HELD_ENDPOINTS = {"094c7585538cba87263"}
+HELD_S3_FOLDER = "held"
+
+
 def s3_folder(endpoint):
-    """Where an endpoint's harvested files go: its own folder, else its format's, else repositories/<id>."""
+    """Where an endpoint's harvested files go: its own folder, else its format's, else repositories/<id>; under held/
+    while the endpoint is in HELD_ENDPOINTS."""
     if endpoint.id in OWN_S3_FOLDER:
-        return OWN_S3_FOLDER[endpoint.id]
-    if endpoint.metadata_prefix == "oai_openaire" and endpoint.id not in OPENAIRE_LIVE_ENDPOINTS:
-        return f"{OPENAIRE_TRIAL_FOLDER}/{endpoint.id}"
-    return f"{PREFIX_S3_FOLDER.get(endpoint.metadata_prefix, 'repositories')}/{endpoint.id}"
+        folder = OWN_S3_FOLDER[endpoint.id]
+    elif endpoint.metadata_prefix == "oai_openaire" and endpoint.id not in OPENAIRE_LIVE_ENDPOINTS:
+        folder = f"{OPENAIRE_TRIAL_FOLDER}/{endpoint.id}"
+    else:
+        folder = f"{PREFIX_S3_FOLDER.get(endpoint.metadata_prefix, 'repositories')}/{endpoint.id}"
+    return f"{HELD_S3_FOLDER}/{folder}" if endpoint.id in HELD_ENDPOINTS else folder
 # Endpoints read from NVA's search API instead of their OAI feed, whose oai_dc names supervisors as contributors and
 # no author (nva.py, oxjob #2380). pmh_set holds the NVA instance types; records land as oai_dc under repositories/.
 NVA_SEARCH_ENDPOINTS = {"nva_sikt", "nva_sikt_non_thesis"}
