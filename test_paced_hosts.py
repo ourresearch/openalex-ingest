@@ -73,6 +73,7 @@ class LostTokens(unittest.TestCase):
     "one unit" is one day. LostTokensBySecond runs every check again on a server that reads windows to the second."""
     by_day = True
     window = {"from": "2026-01-01T00:00:00Z", "until": "2027-12-31T23:59:59Z"}
+    past = {"from": "2026-01-01T00:00:00Z", "until": "2026-06-30T23:59:59Z"}  # holds 40 records and ends before any re-stamp
 
     def setUp(self):
         if not self.by_day:
@@ -153,6 +154,67 @@ class LostTokens(unittest.TestCase):
         with self.assertRaises(R.requests.exceptions.ConnectionError):
             walk(server, **self.window)
 
+    def restamped(self, which, new, lose_pages=(1,), n=40, recs=None):
+        """Records `which` are listed by their old stamps but served stamped `new` (a timedelta from now) once the parts walk
+        begins, as TU Delft did on 8 Dec 2026."""
+        recs = recs or self.records(n)
+        server = self.server(recs, lose_pages=lose_pages)
+        stamp = (datetime.now(R.timezone.utc) + new).strftime("%Y-%m-%dT%H:%M:%SZ")
+        get = server.get
+        def served(m, url, **kw):
+            r = get(m, url, **kw)
+            for i in which * (len(server.calls) > 2):
+                r._content = r._content.replace(f"<datestamp>{recs[i][1]}</datestamp>".encode(), f"<datestamp>{stamp}</datestamp>".encode())
+            return r
+        server.get = served
+        return recs, server
+
+    def test_a_record_stamped_while_the_list_is_read_is_given(self):  # 8 Dec 2026: a 2024 window gave one stamped 6 s before
+        recs, server = self.restamped([5], timedelta(seconds=-6))
+        got = walk(server, **self.past)
+        self.assertEqual(sorted(set(got)), sorted(i for i, _ in recs))
+        self.assertEqual(got.count("id0005"), 1)  # not read by the first walk: given once, its new version
+
+    def test_a_record_read_before_and_restamped_is_given_again(self):
+        recs, server = self.restamped([30], timedelta(seconds=-6))  # on the first page, so given with its old stamp first
+        got = walk(server, **self.past)
+        self.assertEqual(sorted(set(got)), sorted(i for i, _ in recs))
+        self.assertEqual(got.count("id0030"), 2)
+
+    def test_a_restamped_record_alone_in_a_part_proves_it_whole(self):  # second outside review, 8 Dec 2026
+        # x (unit 50) is read by the first walk with 19 newer records (units 150-168), then re-stamped; lost tokens split the
+        # window until x is alone in [40, 78]: that walk reads it, keeps no key, and must still count as whole
+        recs = [(f"b{i:02d}", self.stamp(i)) for i in range(25)] + [("x", self.stamp(50))] + \
+               [(f"a{i}", self.stamp(i)) for i in range(150, 169)]
+        recs, server = self.restamped([25], timedelta(seconds=-6), lose_pages=(1, 3, 5), recs=recs)
+        got = walk(server, **self.past)
+        self.assertEqual(sorted(set(got)), sorted(i for i, _ in recs))
+        self.assertEqual(got.count("x"), 2)
+
+    def test_any_one_record_restamped_under_lost_tokens_is_read_whole(self):
+        for lose_pages in ((1,), (1, 3), (1, 3, 5), (2, 4), (6, 8)):
+            for i in range(40):
+                with self.subTest(lose_pages=lose_pages, i=i):
+                    recs, server = self.restamped([i], timedelta(seconds=-6), lose_pages)
+                    got = walk(server, **self.past)
+                    self.assertEqual(sorted(set(got)), sorted(r for r, _ in recs))
+                    self.assertIn(got.count(recs[i][0]), (1, 2))
+
+    def test_dates_ignored_still_raise_around_a_restamp(self):
+        for which, new in (([5], timedelta(hours=-2)),         # stamped before the list began
+                           ([5], timedelta(minutes=5)),        # stamped in the future
+                           (list(range(6)), timedelta(seconds=-6))):  # more than RESTAMP_MAX in one walk
+            with self.subTest(which=which, new=new), self.assertRaises(R.requests.exceptions.ConnectionError):
+                walk(self.restamped(which, new)[1], **self.past)
+
+    def test_a_date_only_stamp_counts_by_its_day(self):
+        it = R.LostTokenItemIterator.__new__(R.LostTokenItemIterator)
+        it._begun = datetime.now(R.timezone.utc).replace(tzinfo=None)
+        today = it._begun.date()
+        self.assertTrue(it._changed_while_read(today.isoformat()))
+        self.assertFalse(it._changed_while_read((today - timedelta(days=2)).isoformat()))
+        self.assertFalse(it._changed_while_read((today + timedelta(days=2)).isoformat()))
+
     def test_no_dates_to_split_raises(self):
         with self.assertRaises(R.requests.exceptions.ConnectionError):
             walk(self.server(self.records(40)))
@@ -195,7 +257,7 @@ class LostTokens(unittest.TestCase):
 
 class LostTokensBySecond(LostTokens):
     by_day = False
-    window = DAY
+    window = past = DAY
 
 
 class DayWindows(unittest.TestCase):

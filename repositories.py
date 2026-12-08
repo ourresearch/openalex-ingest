@@ -1382,9 +1382,21 @@ class LostTokenItemIterator(MyOAIItemIterator):
     _given = None       # (identifier, datestamp) of every record given out so far
     _pending = None
     _unit = None        # the finest window the server tells apart: a day at DAY_WINDOW_HOSTS, else a second
+    _begun = None       # when this list was first asked for (UTC, naive)
+    # A record changed while a list is read comes back with its new datestamp from a list built on its old one: TU Delft
+    # re-stamped ~10 records a minute on 8 Dec 2026, and one came back in a 2024 window stamped 6 s before it was served
+    # (oxjob #2380). Such a record is given out (it is the newest version) but is no evidence about the window, so it is
+    # not counted in the window's keys. A walk that meets more than RESTAMP_MAX of them, or a stamp from before the list
+    # began or from the future, still raises: that is a server ignoring dates. RESTAMP_SLACK lets an index that lags its
+    # records by minutes list one changed just before we asked; RESTAMP_AHEAD covers clock drift (TU Delft's: seconds).
+    RESTAMP_SLACK = timedelta(minutes=15)
+    RESTAMP_AHEAD = timedelta(minutes=2)
+    RESTAMP_MAX = 5     # per walk: room for a small batch edit; one in ~50K records read on 7-8 Dec 2026
 
     def _next_response(self):
         on_token, previous = self.resumption_token is not None, self._page
+        if self._begun is None:
+            self._begun = datetime.now(timezone.utc).replace(tzinfo=None)
         self._read_page()
         if self._given is None:
             self._given = set()
@@ -1416,6 +1428,13 @@ class LostTokenItemIterator(MyOAIItemIterator):
     def _unit_name(self):
         return 'day' if self._unit == ONE_DAY else 'second'
 
+    def _changed_while_read(self, stamp):
+        """The datestamp lies between when this list was first asked for and now (a date-only one by its day)."""
+        lo, hi = self._begun - self.RESTAMP_SLACK, datetime.now(timezone.utc).replace(tzinfo=None) + self.RESTAMP_AHEAD
+        if 'T' not in stamp:
+            return lo.date() <= _oai_unit(stamp, ONE_DAY).date() <= hi.date()
+        return lo <= _oai_unit(stamp, timedelta(seconds=1)) <= hi
+
     def _split(self, base, frm, until, datestamps, size, depth):
         """Walk [frm, until] (whole units: seconds, or days at DAY_WINDOW_HOSTS) in two parts, each until it is proven whole.
         The first split is at a record unit near the middle of what the first walk read (sorted `datestamps`, one per record);
@@ -1430,8 +1449,8 @@ class LostTokenItemIterator(MyOAIItemIterator):
         mid = min(max(mid, frm + unit), until)
         for a, b in ((frm, mid - unit), (mid, until)):
             seen = [d for d in datestamps if a <= _oai_unit(d, unit) <= b]
-            keys, whole = self._walk(base, a, b, size)
-            if whole and not keys and seen:
+            keys, whole, read = self._walk(base, a, b, size)
+            if whole and not read and seen:
                 whole = False  # empty now, though an earlier walk read records here: no proof
             if not whole:
                 self._split(base, a, b, sorted(seen + [d for i, d in set(keys) if d]), size, depth + 1)
@@ -1443,8 +1462,8 @@ class LostTokenItemIterator(MyOAIItemIterator):
         token twice at one page, or a list that ends on a whole page."""
         last = None
         for _ in range(self.MAX_WALKS):
-            keys, whole = self._walk(base, start, start, size)
-            if whole and (keys or not read_before):
+            keys, whole, read = self._walk(base, start, start, size)
+            if whole and (read or not read_before):
                 return
             if keys and set(keys) == last:
                 LOGGER.warning(f"{self.sickle.endpoint}: {start} ({self._unit_name()}) taken as whole: two walks read the same "
@@ -1457,34 +1476,43 @@ class LostTokenItemIterator(MyOAIItemIterator):
             f"token")
 
     def _walk(self, base, frm, until, size):
-        """One walk of the units [frm, until] from its first page: ([(identifier, datestamp)], whole). whole: it ended on a short
-        page (the page after it empty) or was empty from its first page. Every record not given out yet goes into _pending,
-        whatever the walk proves, so no record fetched is dropped."""
+        """One walk of the units [frm, until] from its first page: ([(identifier, datestamp)] in the window, whole, read).
+        whole: it ended on a short page (the page after it empty) or was empty from its first page; read: its first page had
+        records (re-stamped ones too, which the keys leave out). Every record not given out yet goes into _pending, whatever
+        the walk proves, so no record fetched is dropped."""
         ns, unit = self.sickle.oai_namespace, self._unit
         self.params = dict(base, **{'from': format_oai_datestamp(frm, base['from']),
                                     'until': format_oai_datestamp(until + (unit - timedelta(seconds=1)), base['until'])})
         # a day window goes out as until=<the next midnight> (day_window); a server that reads it as '<=' may add records
         # stamped on that very second
         edge = format_oai_datestamp(until + unit, 'T')[:19] if unit == ONE_DAY else None
-        self.resumption_token, out, previous = None, [], None
+        self.resumption_token, out, previous, changed = None, [], None, 0
         while True:
             self._read_page()
             for item in self.oai_response.xml.iterfind('.//' + ns + self.element):
                 header = item if item.tag == ns + 'header' else item.find(ns + 'header')
                 key = (header.findtext(ns + 'identifier'), header.findtext(ns + 'datestamp'))
                 if key[1] and not frm <= _oai_unit(key[1], unit) <= until and key[1][:19] != edge:
-                    raise requests.exceptions.ConnectionError(
-                        f"{self.sickle.endpoint}: {key} is outside the window asked for, {self.params['from']} - "
-                        f"{self.params['until']}: the dates were ignored")
-                out.append(key)
+                    changed += 1
+                    why = (f"more than {self.RESTAMP_MAX} records of one walk were stamped since the list began"
+                           if changed > self.RESTAMP_MAX else None if self._changed_while_read(key[1].strip())
+                           else "it was not stamped while the list was read")
+                    if why:
+                        raise requests.exceptions.ConnectionError(
+                            f"{self.sickle.endpoint}: {key} is outside the window asked for, {self.params['from']} - "
+                            f"{self.params['until']}, and {why}: the dates were ignored")
+                    LOGGER.info(f"{self.sickle.endpoint}: {key} was stamped while the list was read (window "
+                                f"{self.params['from']} - {self.params['until']}): given out, not counted as read there")
+                else:
+                    out.append(key)
                 if key not in self._given:
                     self._pending.setdefault(key, item)
             if previous is not None and len(previous) < size and self._page:
                 raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint}: records after a short page, its page size changed")
             if not self._page:
-                return out, previous is None or len(previous) < size
+                return out, previous is None or len(previous) < size, previous is not None
             if not (self.resumption_token and self.resumption_token.token):
-                return out, True
+                return out, True, True
             previous = self._page
 
     def _read_page(self):
