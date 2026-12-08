@@ -62,6 +62,7 @@ from datetime import datetime, timedelta, timezone
 import gc
 import gzip
 import hashlib
+import json
 import logging
 import math
 import os
@@ -75,6 +76,7 @@ from urllib.parse import urlparse
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 import defusedxml.ElementTree as DefusedET
+from defusedxml import DefusedXmlException
 from defusedxml.ElementTree import ParseError
 import requests
 from requests.adapters import HTTPAdapter
@@ -292,6 +294,68 @@ BATCH_BYTES_BY_PREFIX = {"oai_openaire": 4_000_000}
 # biggest HAL TEI record seen is 1.56 MB.
 MAX_RECORD_BYTES_BY_ENDPOINT = {"hal_tei": 16_000_000}
 OVERSIZE_S3_FOLDER = "oversize"
+# sickle parses each page with lxml in recover mode, which keeps a malformed record as best it can: an element whose
+# prefix the feed never declared (MathML in a title) stays a literal 'mml:math' tag, and a record whose oai_dc:dc closes
+# early keeps its later dc:* elements outside it, beyond the xmlns:dc. record.raw then carries an unbound prefix and
+# save_batch's ElementTree parse refused it ("unbound prefix"): the batch never saved, the walk died at the same record
+# every day, and the checkpoint never moved (Project MUSE from Jan 2025, stuck on 2016-09-07; oxjob #3127).
+# repair_record_xml moves an early </oai_dc:dc> back to the end of <metadata>, where Walden reads dc:* (ns0:metadata /
+# ns1:dc), and declares the known prefixes below on the record's root. A prefix not listed here and declared nowhere in
+# the record is not guessed: that record is set aside.
+UNDECLARED_PREFIX_NAMESPACES = {
+    'dc': 'http://purl.org/dc/elements/1.1/',
+    'oai_dc': 'http://www.openarchives.org/OAI/2.0/oai_dc/',
+    'dcterms': 'http://purl.org/dc/terms/',
+    'mml': 'http://www.w3.org/1998/Math/MathML',
+    'jats': 'http://www.ncbi.nlm.nih.gov/JATS1',
+    'xlink': 'http://www.w3.org/1999/xlink',
+    'xsi': 'http://www.w3.org/2001/XMLSchema-instance',
+}
+# A record ElementTree still can't parse goes to malformed/<endpoint id>/YYYY/MM/DD/ as JSON lines (identifier, datestamp,
+# error, raw), logged and counted, like an oversize record: one bad record must not stop a feed's walk (oxjob #3127).
+# More than MAX_UNPARSED_PER_BATCH records and MAX_UNPARSED_SHARE of a batch failing is a broken feed, not a bad record:
+# that batch raises as before, so the checkpoint stays put.
+MALFORMED_S3_FOLDER = "malformed"
+MAX_UNPARSED_PER_BATCH, MAX_UNPARSED_SHARE = 5, 0.1
+_TAG_PREFIX_RE = re.compile(r'</?([A-Za-z_][\w.-]*):[A-Za-z_]')
+_ATTR_PREFIX_RE = re.compile(r'\s([A-Za-z_][\w.-]*):[A-Za-z_][\w.-]*\s*=\s*["\']')
+_DECLARED_PREFIX_RE = re.compile(r'\sxmlns:([A-Za-z_][\w.-]*)\s*=')
+# group 1: the first element's attributes, quoted values kept whole
+_FIRST_TAG_RE = re.compile(r'\s*<[A-Za-z_][\w.:-]*((?:"[^"]*"|\'[^\']*\'|[^>"\'])*)>')
+_DC_CLOSE, _METADATA_CLOSE = '</oai_dc:dc>', '</metadata>'
+
+
+def _reclose_early_dc(raw):
+    """`raw` with an </oai_dc:dc> that dc:* elements follow moved to just before </metadata>; None if there is none."""
+    close, end = raw.find(_DC_CLOSE), raw.rfind(_METADATA_CLOSE)
+    if close < 0 or end < close or '<dc:' not in raw[close:end]:
+        return None
+    return raw[:close] + raw[close + len(_DC_CLOSE):end] + _DC_CLOSE + raw[end:]
+
+
+def declare_missing_prefixes(raw):
+    """`raw` with each known prefix it uses that its first element doesn't declare bound on that element, so each is in
+    scope everywhere (a declaration further in only covers its own element). None when none is missing, or when a prefix
+    is used that is neither known nor declared anywhere in the record."""
+    first = _FIRST_TAG_RE.match(raw)
+    if not first:
+        return None
+    used = set(_TAG_PREFIX_RE.findall(raw)) | set(_ATTR_PREFIX_RE.findall(raw))
+    missing = used - set(_DECLARED_PREFIX_RE.findall(first.group(1))) - {'xml', 'xmlns'}
+    if missing - set(UNDECLARED_PREFIX_NAMESPACES) - set(_DECLARED_PREFIX_RE.findall(raw)):
+        return None
+    declarations = ''.join(f' xmlns:{p}="{UNDECLARED_PREFIX_NAMESPACES[p]}"'
+                           for p in sorted(missing & set(UNDECLARED_PREFIX_NAMESPACES)))
+    return raw[:first.start(1)] + declarations + raw[first.start(1):] if declarations else None
+
+
+def repair_record_xml(raw):
+    """record.raw rewritten for the faults above (called only once ElementTree has refused it); None when neither
+    applies."""
+    reclosed = _reclose_early_dc(raw)
+    return declare_missing_prefixes(reclosed or raw) or reclosed
+
+
 EMPTY_FIRST_HARVEST_MSG = "First harvest (no 'from') returned no records"
 # Wall-clock cap on one FIRST harvest (no checkpoint, whole feed). The daily --all-endpoints run
 # (100 threads) finished all ~4,600 endpoints in 2h09m on 2026-09-28 and its slowest endpoint took
@@ -652,6 +716,7 @@ class EndpointHarvester:
         self.metrics = MetricsLogger()
         self.logger = get_thread_logger()
         self.carryover_refetched = self.carryover_failed = 0  # oxjob #2662
+        self.records_repaired = self.records_unparsed = 0  # oxjob #3127
         self._list_size = None  # the whole list's size when last read (WHOLE_LIST_FLOOR hosts)
         self.date_format = self.detect_date_format()
 
@@ -1034,6 +1099,11 @@ class EndpointHarvester:
             if self.carryover_refetched or self.carryover_failed:
                 self.logger.info(f"Carry-over check: {self.carryover_refetched} records fetched again with GetRecord, "
                                  f"{self.carryover_failed} failed (kept as listed) for {self.state.pmh_url}")
+            if self.records_repaired or self.records_unparsed:
+                self.logger.warning(
+                    f"Malformed XML: repaired {self.records_repaired} record(s); set aside "
+                    f"{self.records_unparsed} unparseable under s3://{s3_bucket}/{MALFORMED_S3_FOLDER}/{self.state.id}/ "
+                    f"for {self.state.pmh_url}")
 
             # Reconcile: record_count counts records ITERATED, which is what made the drop
             # above invisible for as long as it existed. Compare against what we actually
@@ -1173,18 +1243,30 @@ class EndpointHarvester:
                     raise
 
             root = ET.Element('oai_records')
+            unparsed = []
 
             for record in records:
-                record_elem = DefusedET.fromstring(record.raw)
+                try:
+                    record_elem = self._record_element(record)
+                except (ParseError, DefusedXmlException) as e:
+                    unparsed.append((record, e))
+                    continue
                 if rewrite:
                     omega_psir.normalise(record_elem)
                 root.append(record_elem)
+
+            if unparsed:
+                if len(unparsed) > max(MAX_UNPARSED_PER_BATCH, MAX_UNPARSED_SHARE * len(records)):
+                    raise unparsed[0][1]  # a broken feed, not a bad record: stop as before, checkpoint unmoved
+                self._set_aside_unparsed(s3_client, s3_bucket, unparsed, date_path, content_hash)
+                if len(root) == 0:
+                    return date_key
 
             xml_content = ET.tostring(root, encoding='unicode', method='xml')
             compressed_content = gzip.compress(xml_content.encode('utf-8'))
 
             metadata = {
-                'record_count': str(len(records)),
+                'record_count': str(len(root)),
                 'content_hash': content_hash,
                 'timestamp': datetime.now(timezone.utc).isoformat()
             }
@@ -1204,6 +1286,32 @@ class EndpointHarvester:
             LOGGER.exception(f"Error saving batch {batch_number}")
             self.state.error = f"Error saving batch: {str(e)}"
             raise
+
+    def _record_element(self, record):
+        """The record parsed for its batch file, through repair_record_xml when ElementTree refuses it as listed. Raises
+        the parse error when it can't be repaired (save_batch sets the record aside)."""
+        try:
+            return DefusedET.fromstring(record.raw)
+        except ParseError as e:
+            repaired = repair_record_xml(record.raw)
+            if repaired is None:
+                raise
+            self.logger.info(f"Repairing record {record.header.identifier} ({e})")
+        elem = DefusedET.fromstring(repaired)
+        self.records_repaired += 1
+        return elem
+
+    def _set_aside_unparsed(self, s3_client, s3_bucket, unparsed, date_path, content_hash):
+        """Store (record, error) pairs ElementTree can't parse under malformed/<endpoint id>/ (MALFORMED_S3_FOLDER), one
+        JSON line each: identifier, datestamp, error, raw."""
+        key = f"{MALFORMED_S3_FOLDER}/{self.state.id}/{date_path}/{content_hash}.jsonl.gz"
+        lines = (json.dumps({"identifier": r.header.identifier, "datestamp": r.header.datestamp, "error": str(e),
+                             "raw": str(r.raw)}, ensure_ascii=False) for r, e in unparsed)
+        s3_client.put_object(Bucket=s3_bucket, Key=key, ContentType='application/x-gzip',
+                             Body=gzip.compress(("\n".join(lines) + "\n").encode('utf-8')),
+                             Metadata={'record_count': str(len(unparsed)), 'content_hash': content_hash})
+        self.records_unparsed += len(unparsed)
+        self.logger.warning(f"Set aside {len(unparsed)} unparseable record(s) under {key} for {self.state.pmh_url}")
 
     @contextmanager
     def _get_s3_client(self):
