@@ -346,6 +346,13 @@ class Pacing(unittest.TestCase):
     def test_theseus_is_paced_too(self):
         self.assertEqual(R.HostRateLimiter()._slow["www.theseus.fi"], 5.0)
 
+    def test_olympias_is_paced_and_walked_by_30_days(self):  # oxjob #2939, 9 Dec 2026
+        self.assertEqual(R.HostRateLimiter()._slow["olympias.lib.uoi.gr"], 2.0)
+        calls, saved, in_pieces = self._walk_pieces("https://olympias.lib.uoi.gr/oai/request", datetime(2026, 9, 1),
+                                                    date(2026, 11, 22))
+        self.assertEqual(calls[0], ("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"))
+        self.assertEqual((len(calls), saved, in_pieces), (3, ["a", "b"], False))
+
     @staticmethod
     def _walk_pieces(url, first, last, in_pieces=True, sizes=None):
         """sizes: the whole-list sizes a WHOLE_LIST_FLOOR host answers, one per check (a size check on any other host fails)."""

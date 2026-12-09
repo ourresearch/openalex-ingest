@@ -160,6 +160,11 @@ PACED_HOSTS = {
     # walk (~450 pages of 100) would go back to back. 15 s leaves room for Taxicab's own pace there (120 fetches an hour,
     # walden 8f3392d2) so the two together stay under one call per 10 s.
     'openresearch.okstate.edu': (15.0, timedelta(days=30)),
+    # Olympias (University of Ioannina, DSpace): an undated walk's pages take 60-112 s past ~17K records, so its first walk
+    # died on the read timeout at 17,300 of 50,312 every day (7-8 Dec 2026, oxjob #2939). Dated windows answer in 1-11 s
+    # a page, even 14,000 deep. Records are stamped from 2015-11-10, most on a few import days (2015-11-24: 14,835), so it
+    # is walked in 30-day pieces from a checkpoint (harvest_in_pieces), not by hour (~97K hourly pieces).
+    'olympias.lib.uoi.gr': (2.0, timedelta(days=30)),
 }
 # Hosts that rebuild their OAI index in place, at no fixed hour. While one rebuilds, every list (a day's window too) is short
 # but whole in itself, so a walk would take it and move the checkpoint past records it never listed. host -> the fewest
