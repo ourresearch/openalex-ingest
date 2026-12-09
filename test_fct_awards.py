@@ -251,6 +251,51 @@ class FctTest(unittest.TestCase):
         self.assertNotIn('secretTok', json.dumps(out))
         self.assertIn('getFileDump/***', out['breadcrumbs']['values'][0]['data']['url'])
 
+    def test_a_failed_download_names_the_status_never_the_token(self):
+        # 7-8 Dec 2026: every dump link answered 404 "No service was found." and the run said only "download failed".
+        # A real local server, so the streamed response is closed by award_fetch.download before the message is built.
+        import http.server
+        import threading
+        import award_fetch
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                body = b'<html><body>No service was found.</body></html>'
+                self.send_response(404)
+                self.send_header('Content-Type', 'text/html;charset=utf-8')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+        server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.shutdown)
+        url = f'http://127.0.0.1:{server.server_port}/services/getFileDump/secretTok'
+        year = str(fct.datetime.now(fct.timezone.utc).year)
+
+        class RealDownloads(Session):   # the listing is faked; the download is a real request
+            def get(self, url, params=None, headers=None, timeout=None, **kw):
+                if params:
+                    return super().get(url, params, headers, timeout)
+                return real.get(url, timeout=timeout, **kw)
+        real = award_fetch.http_session()
+        self.addCleanup(real.close)
+        session = RealDownloads({year: Response(200, LISTING)})
+        with tempfile.TemporaryDirectory() as tmp, patch.object(fct, 'http_session', lambda: session), \
+                patch.object(fct, 'pick_dump', lambda files: ('getDumpXML20261202_PUB.zip', url)), \
+                patch.object(award_fetch.time, 'sleep', lambda s: None):
+            with self.assertRaises(RuntimeError) as caught:
+                fct.build(Path(tmp))
+        message = str(caught.exception)
+        self.assertTrue(message.endswith('getDumpXML20261202_PUB.zip: HTTP 404 Not Found'), message)
+        self.assertNotIn('secretTok', message)
+        self.assertIsNone(caught.exception.__cause__)
+        self.assertTrue(caught.exception.__suppress_context__)   # the URL in the requests error never reaches the traceback
+        self.assertEqual(fct.download_failure(ConnectionError('https://api.ptcris.pt/services/getFileDump/secretTok')),
+                         'ConnectionError')
+
     def test_download_token_never_reaches_a_log_record(self):
         import logging
         with self.assertLogs('urllib3.connectionpool', 'WARNING') as logs:

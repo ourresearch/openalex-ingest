@@ -356,6 +356,14 @@ def pick_dump(files):
     return (best[1], best[2]) if best else None
 
 
+def download_failure(e):
+    """The status of a failed dump download, never the exception's text: requests puts the URL in it, and the token is in the path."""
+    response = getattr(e, "response", None)
+    if response is None:
+        return type(e).__name__
+    return f"HTTP {response.status_code} {response.reason or ''}".rstrip()
+
+
 def latest_dump(session, now):
     for year in (now.year, now.year - 1):   # early January the new year may have no file yet
         try:
@@ -386,8 +394,8 @@ def build(directory):
         check_disk(directory)
         try:
             download(session, url, raw)
-        except Exception:
-            raise RuntimeError(f"SciPROJ download failed for {name}") from None
+        except Exception as e:
+            raise RuntimeError(f"SciPROJ download failed for {name}: {download_failure(e)}") from None
     print(f"SciPROJ dump {name}: {raw.stat().st_size} bytes", flush=True)
     sciproj, counts = load_sciproj(raw)
     raw.unlink()
