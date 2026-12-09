@@ -613,3 +613,31 @@ ARC_SCHEMA = pa.schema([
     ('organisations', pa.list_(ARC_ORGANISATION)),
     ('detail_status', pa.string()),
 ])
+
+# IATI (iati_awards.py): walden's laptop iati_to_s3.py output, one object per publisher (iati_fcdo, iati_sida, iati_norad),
+# measured from the 2026-10-02 objects (s3://openalex-ingest/awards/iati_<publisher>/iati_<publisher>_projects.parquet,
+# read-only footers): these 106 columns in this order, all large_string (the laptop wrote pandas string columns).
+IATI_SCHEMA = pa.schema([(name, pa.large_string()) for name in (
+    'iati_identifier', 'reporting_org_ref', 'reporting_org_type', 'reporting_org_name',
+    'reporting_org_secondary_reporter', 'hierarchy', 'other_identifiers_json', 'title', 'title_en', 'title_fr',
+    'title_es', 'titles_json', 'description', 'description_en', 'description_fr', 'description_es',
+    'descriptions_json', 'planned_start', 'actual_start', 'planned_end', 'actual_end', 'activity_status_code',
+    'activity_scope_code', 'collaboration_type_code', 'default_flow_type_code', 'default_finance_type_code',
+    'default_aid_types_json', 'default_tied_status_code', 'humanitarian', 'default_currency', 'default_lang',
+    'budgets_json', 'planned_disbursements_json', 'transactions_json', 'total_budget', 'total_budget_currency',
+    'total_commitment', 'total_commitment_currency', 'total_disbursement', 'total_disbursement_currency',
+    'total_expenditure', 'total_expenditure_currency', 'total_incoming', 'total_incoming_currency',
+    'n_transactions', 'participating_orgs_json', 'recipient_countries_json', 'recipient_regions_json',
+    'sectors_json', 'tags_json', 'policy_markers_json', 'locations_json', 'humanitarian_scopes_json',
+    'related_activities_json', 'n_related_siblings', 'document_links_json', 'extensions_json',
+    'uncaptured_elements_json', 'iati_version', 'last_updated_datetime', 'source_xml_url', 'downloaded_at',
+    'dataset_name', 'parent_iati_identifier', 'parent_title', 'n_children', 'children_total_commitment',
+    'children_total_commitment_currency', 'children_total_budget', 'children_total_budget_currency',
+    'children_total_disbursement', 'children_total_disbursement_currency', 'is_award', 'award_level',
+    'children_participating_orgs_json', 'lead_org_name', 'lead_org_ref', 'lead_org_type', 'lead_org_country',
+    'lead_org_basis', 'recipient_country_codes', 'recipient_region_codes', 'derived_recipient_countries_json',
+    'derived_recipient_regions_json', 'recipient_geo_level', 'recipient_geo_share_basis', 'derived_sectors_json',
+    'sector_level', 'sector_share_basis', 'research_rule_ids', 'research_sector_share', 'children_research_share',
+    'is_research', 'openalex_funder_id', 'publisher_short_name', 'publisher_slug', 'publisher_org_id', 'provenance',
+    'funder_award_id', 'landing_page_url', 'award_amount', 'award_currency', 'award_amount_basis',
+    'award_start_date', 'award_end_date', 'ship')])

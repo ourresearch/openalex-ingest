@@ -380,3 +380,29 @@ Schedule (after the first manual run is checked and walden reads the prefix):
   ARC:      `0 20 1 * *`  python -m arc_awards --scheduled   (full fetch on day 1; ~10 h at 1 detail call per second)
 Rollback: delete the Scheduler entry, revert the commit, and delete the dated objects under awards/arc_rgs/
   only after walden's Awards job no longer reads that prefix (an empty prefix makes the job skip ARC and fail).
+
+IATI (FCDO, Sida, Norad): walden's three rows iati_fcdo, iati_sida and iati_norad (priority 600, weekly; oxjob #2014).
+Run: python -m iati_awards (all three; a failed row does not stop the others; exit nonzero names the failed rows). No key needed.
+Prefixes (one per row; each IATI_<PUBLISHER>_AWARDS_S3_PREFIX accepts only its own): s3://openalex-ingest/awards/iati_{fcdo,sida,norad}/
+The 2026-10-02 laptop objects (iati_<publisher>_projects.parquet) stay in those folders: the Awards job (and the hand-run
+CreateIATIAwards notebook) read each folder's newest object, so the first run's objects take their place, and the shrink
+guard compares the first run with them.
+Ports walden's scripts/local/iati_to_s3.py (origin 9f32232) and its two CSVs (the enabled publisher rows; the research
+rules) unchanged: the 2 Oct objects' 106 large_string columns (IATI_SCHEMA), the research filter (DAC research purpose
+codes at >= 50% of the activity's sectors, Sida's Research cooperation strategy, Norad's NORHED), the grain (FCDO and
+Norad: leaf activities; Sida: contributions with their country slices rolled up), award ids, landing pages, lead organisation.
+Source: IATI's Bulk Data Service (bulk-data.iatistandard.org): reporting-orgs and datasets-full once per run, then each
+publisher's cached XML files one at a time, 1 s apart, parsed with defusedxml and deleted. A failed file fails its row.
+The laptop's registry fallback, local cache, smoke-test limits and shrink/partial overrides are dropped.
+Measured 2026-12-09 (local harness, build() only, no upload; the service's index of 22:06 UTC), files -> activities ->
+  awards -> research -> rows: Sida 48 files (1,175 MB) -> 136,481 -> 46,594 -> 2,094 -> 1,127 rows, 214 s;
+  Norad 2 files (44 MB) -> 6,033 -> 6,033 -> 256 -> 247 rows (217 Norad, 30 MFA), 8 s;
+  FCDO 31 files (291 MB) -> 25,593 -> 20,429 -> 1,992 rows, 79 s. 300 s in all.
+  Peak RSS 2.8 GB (every Sida activity is held for derive_awards), so runs use a performance-l dyno.
+  Against the 2 Oct objects: no row gone; FCDO +16, Sida +1, Norad identical in every column but downloaded_at.
+  On the same day's files walden's script (--skip-upload) writes the same rows in the same order, every cell equal but
+  downloaded_at; its pandas 2.2 writes string where the 2 Oct objects (and IATI_SCHEMA) have large_string.
+Schedule (after the first manual run passes the Awards job's content gate):
+  IATI:     `0 6 * * 2`  python -m iati_awards   (Tuesdays 06:00 UTC; weekly, no --scheduled, see NWO)
+Rollback: delete the Scheduler entry and revert the commit. Deleting the dated objects under the three prefixes makes the
+  2 Oct objects the newest again (the Awards job then reads them).
