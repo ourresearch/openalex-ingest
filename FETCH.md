@@ -39,6 +39,11 @@ No Procfile change, release phase or database migration.
 Schedule (Advanced Scheduler add-on, cron, UTC):
   NSF:      `0 20 * * 1`  python -m nsf_awards --scheduled   (full fetch Mondays)
   Wellcome: `0 20 1 * *`  python -m wellcome_awards --scheduled   (full fetch on day 1)
+Small monthly fetchers share one trigger, because the Advanced Scheduler plan holds 24 (award_monthly.py):
+  Small monthly: `0 20 1 * *`  python -m award_monthly --scheduled   (Standard-1X, 2 h timeout)
+  It runs wellcome_awards, gates_awards, uiuc_research_board_awards and rcn_awards in turn, each in its own process with its own
+  guards and log lines; one failing does not stop the others, and the run exits nonzero naming each one that failed. It replaces
+  the Wellcome, Gates and Illinois triggers, and RCN needs none of its own.
 Manual commands without --scheduled run immediately for a missed run or retry.
 Failures exit nonzero with a JSON log line; Rohan watches them.
 Uploads are refused unless the prefix is exactly s3://openalex-ingest/awards/<source>/ (checked in code before any I/O).
@@ -222,7 +227,7 @@ Refuses the upload on: no buildId, an empty page before totalHits, totalHits mov
 paging, distinct projects != totalHits, or a duplicate award id. totalHits goes in the object's footer (openalex.funder_total). Prosjektbanken's robots.txt disallows named AI crawlers only.
 Not yet run from Heroku (2026-11-05): the first manual run is its live test (expect ~44.5k rows, ~90 pages, a few minutes).
 Schedule (after the first manual run is checked and walden reads the prefix):
-  RCN:      `0 20 1 * *`  python -m rcn_awards --scheduled   (full fetch on day 1)
+  RCN:      in the small monthly trigger (python -m award_monthly --scheduled; full fetch on day 1)
 Rollback: delete the Scheduler entry, revert the commit, and delete the dated objects under awards/rcn_project_bank/
   only after walden's Awards job no longer reads that prefix (an empty prefix makes the job skip RCN and fail).
 
@@ -239,7 +244,7 @@ asked for; a LogID not RB + 5 digits, or repeated; a blank title or PI; a listed
 under 1,300 awards. The per-year counts go in the footer (openalex.funder_total).
 Measured 2026-11-30 (local harness, no upload): FY2014-FY2027 listed, 1,365 awards (FY2027: 40 so far), 15 GETs, ~2.5 min.
 Schedule (after the first manual run is checked and walden reads the prefix):
-  Research Board: `0 20 1 * *`  python -m uiuc_research_board_awards --scheduled   (full fetch on day 1)
+  Research Board: in the small monthly trigger (python -m award_monthly --scheduled; full fetch on day 1)
 Rollback: delete the Scheduler entry, revert the commit, and delete the dated objects under awards/uiuc_research_board/
   only after walden's Awards job no longer reads that prefix (an empty prefix makes the job skip the source and fail).
 
