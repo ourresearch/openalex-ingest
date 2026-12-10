@@ -48,6 +48,7 @@ class Fetch2Tests(unittest.TestCase):
             self.assertTrue(t.schema.equals(CORDIS_SCHEMA, check_metadata=False))
             self.assertEqual(t['framework_programme'].to_pylist(), ['HORIZON'])
             self.assertEqual(t['coordinator_name'].to_pylist(), ['University'])
+            self.assertEqual([o['role'] for o in json.loads(t['organisations_json'][0].as_py())], ['coordinator'])
             self.assertEqual(t['total_cost'].to_pylist(), [10.5])
             self.assertEqual(list(Path(tmp).iterdir()), [out])
         with tempfile.TemporaryDirectory() as tmp, patch.object(cordis, 'download', side_effect=ValueError('missing programme')):
@@ -73,6 +74,49 @@ class Fetch2Tests(unittest.TestCase):
             self.assertEqual(row["coordinator_name"], "University")
             self.assertEqual(row["coordinator_country"], "DE")
             self.assertEqual(row["keywords"], "")
+
+    def test_cordis_keeps_every_organisation_with_its_cordis_role(self):
+        # oxjob #123.5: every role CORDIS lists, in its order, with the PIC; coordinator_* unchanged.
+        org = lambda pic, role, name, **attrs: {"contenttype": "organization", "id": pic, "legalName": name,
+            "shortName": name[:3], "address": {"country": "EL", "city": "Athens"},
+            "attributes": {"type": role, **attrs}}
+        doc = {"contenttype": "project", "id": "777541", "relations": {"associations": [
+            org("999643007", "coordinator", "ETHNIKO KAI KAPODISTRIAKO", ecContribution="551250", order="1"),
+            org("999895692", "thirdParty", "ARISTOTELIO", ecContribution="0", order="2", terminated="false"),
+            org("999562788", "participant", "ATHINA", ecContribution="1478261.79", order="3", terminated="true"),
+            org("1", "associatedPartner", "ASSOCIATE"),
+            {"contenttype": "organization", "id": "2", "legalName": "NO ROLE", "attributes": {}},
+            {"contenttype": "relatedTopic", "code": "X", "attributes": {"type": "relatedTopic"}}]}}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/"data.zip"
+            with zipfile.ZipFile(path, "w") as z:
+                z.writestr("project-rcn-1_en.json", json.dumps(doc))
+            with zipfile.ZipFile(path) as z:
+                row = cordis.read_programme(z, "H2020")[0]
+        orgs = json.loads(row["organisations_json"])
+        self.assertEqual([(o["role"], o["name"], o["organisation_id"]) for o in orgs],
+                         [("coordinator", "ETHNIKO KAI KAPODISTRIAKO", "999643007"), ("thirdParty", "ARISTOTELIO", "999895692"),
+                          ("participant", "ATHINA", "999562788"), ("associatedPartner", "ASSOCIATE", "1")])
+        self.assertEqual(list(orgs[0]), list(cordis.ORGANISATION_KEYS))
+        self.assertEqual((orgs[1]["ec_contribution"], orgs[1]["terminated"], orgs[2]["terminated"], orgs[3]["terminated"]),
+                         ("0", False, True, None))
+        self.assertEqual((orgs[0]["country"], orgs[0]["order"], orgs[3]["ec_contribution"]), ("EL", "1", None))
+        self.assertEqual((row["coordinator_name"], row["coordinator_org_id"]), ("ETHNIKO KAI KAPODISTRIAKO", "999643007"))
+
+    def test_cordis_flat_export_organisations_all_roles(self):
+        projects = [{"id": 123, "title": "A"}, {"id": 456, "title": "B"}]
+        orgs = [{"projectID": 123, "role": "participant", "name": "Second", "organisationID": 9, "ecContribution": 10,
+                 "order": 2, "endOfParticipation": "false", "country": "UK"},
+                {"projectID": 123, "role": "coordinator", "name": "First", "organisationID": 8, "order": 1},
+                {"projectID": 123, "role": "thirdParty", "name": "  ", "organisationID": 7},
+                {"projectID": "456", "role": "partner", "name": "Partner org", "endOfParticipation": "true"}]
+        rows = cordis.process_projects(projects, orgs, "FP7")
+        first, second = (json.loads(r["organisations_json"]) for r in rows)
+        self.assertEqual([(o["role"], o["name"], o["organisation_id"], o["ec_contribution"]) for o in first],
+                         [("participant", "Second", "9", "10"), ("coordinator", "First", "8", None)])
+        self.assertEqual(rows[0]["coordinator_name"], "First")
+        self.assertEqual([(o["role"], o["terminated"]) for o in second], [("partner", True)])
+        self.assertEqual(json.loads(cordis.process_projects([{"id": 789}], orgs, "FP7")[0]["organisations_json"]), [])
 
     def test_gates_blank_footer_and_contract(self):
         cols=['GRANT ID','GRANTEE','PURPOSE','DIVISION','DATE COMMITTED','DURATION (MONTHS)',

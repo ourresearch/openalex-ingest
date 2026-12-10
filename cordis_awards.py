@@ -2,6 +2,12 @@
 
 Preserve objective whitespace and structured identifiers. The CSV export is
 not interchangeable: it removes line breaks and can shift quoted fields.
+
+organisations_json keeps every organisation CORDIS lists on the project, in
+CORDIS's order, with CORDIS's own role label (coordinator, participant,
+thirdParty, associatedPartner, internationalPartner, partner) and its PIC.
+walden's CreateCordisRecipients reads it into award_recipients_raw (oxjob #123.5).
+The coordinator_* columns are unchanged.
 """
 from datetime import datetime
 from pathlib import Path
@@ -31,6 +37,38 @@ CORDIS_DATASETS = {
         "framework": "FP7",
     },
 }
+
+ORGANISATION_KEYS = ("role", "name", "short_name", "country", "city", "organisation_id",
+                     "activity_type", "ec_contribution", "order", "terminated")
+
+
+def text(value):
+    """CORDIS writes numbers as int or str and missing values as ''; keep strings, None when missing."""
+    if value is None:
+        return None
+    value = str(value).strip()
+    return value or None
+
+
+def organisation_entry(org: dict) -> dict:
+    """One organisation in the flat export's field names -> the organisations_json entry."""
+    terminated = text(org.get("endOfParticipation"))
+    return dict(zip(ORGANISATION_KEYS, (
+        text(org.get("role")), text(org.get("name")), text(org.get("shortName")),
+        text(org.get("country")), text(org.get("city")), text(org.get("organisationID")),
+        text(org.get("activityType")), text(org.get("ecContribution")), text(org.get("order")),
+        None if terminated is None else terminated.lower() == "true")))
+
+
+def get_organisations_map(organizations: list) -> dict:
+    """project_id -> every organisation entry for it (all roles), in CORDIS's order."""
+    orgs = {}
+    for org in organizations:
+        project_id = text(org.get("projectID"))
+        if project_id and text(org.get("role")) and text(org.get("name")):
+            orgs.setdefault(project_id, []).append(organisation_entry(org))
+    return orgs
+
 
 def get_coordinator_map(organizations: list) -> dict:
     """
@@ -68,6 +106,7 @@ def process_projects(
     """
     # Build coordinator lookup
     coord_map = get_coordinator_map(organizations)
+    orgs_map = get_organisations_map(organizations)
 
     processed = []
     for proj in projects:
@@ -112,6 +151,9 @@ def process_projects(
             "coordinator_org_id": coord.get("organisationID"),
             "coordinator_activity_type": coord.get("activityType"),
             "coordinator_ec_contribution": coord.get("ecContribution"),
+
+            # Every organisation, all roles (JSON array; [] when CORDIS lists none)
+            "organisations_json": json.dumps(orgs_map.get(text(project_id), []), ensure_ascii=False),
 
             # Metadata
             "content_update_date": proj.get("contentUpdateDate"),
@@ -160,7 +202,8 @@ def process_dataframe(df: pd.DataFrame, output_dir: Path) -> Path:
         "funding_scheme", "topics", "legal_basis", "master_call", "sub_call",
         "keywords", "coordinator_name", "coordinator_short_name",
         "coordinator_country", "coordinator_city", "coordinator_activity_type",
-        "grant_doi", "content_update_date", "coordinator_org_id", "cordis_project_id", "rcn"
+        "grant_doi", "content_update_date", "coordinator_org_id", "cordis_project_id", "rcn",
+        "organisations_json"
     ]
     for col in string_columns:
         if col in df.columns:
@@ -236,19 +279,21 @@ def flatten_project(document):
     project["legalBasis"] = codes(associations, "type", "relatedLegalBasis", "code")
     project["masterCall"] = codes(associations, "type", "relatedMasterCall", "identifier")
     project["subCall"] = codes(associations, "type", "relatedSubCall", "identifier")
+    # Every organisation, in the flat export's field names; its role is CORDIS's own label (attributes.type).
     organizations = []
     for org in associations:
         attrs = org.get("attributes", {})
-        if org.get("contenttype") != "organization" or attrs.get("type") != "coordinator":
+        if org.get("contenttype") != "organization" or not attrs.get("type"):
             continue
         address = org.get("address", {})
         organizations.append({
-            "projectID": project["id"], "role": "coordinator",
+            "projectID": project["id"], "role": attrs["type"],
             "name": org.get("legalName", ""), "shortName": org.get("shortName", ""),
             "country": address.get("country", ""), "city": address.get("city", ""),
             "organisationID": org.get("id", ""), "ecContribution": attrs.get("ecContribution", ""),
             "activityType": codes(org.get("relations", {}).get("categories", []),
                                   "classification", "organizationActivityType", "code"),
+            "order": attrs.get("order", ""), "endOfParticipation": attrs.get("terminated", ""),
         })
     return project, organizations
 

@@ -115,6 +115,7 @@ CORDIS_SCHEMA = pa.schema([
     ('coordinator_org_id', pa.string()),
     ('coordinator_activity_type', pa.string()),
     ('coordinator_ec_contribution', pa.float64()),
+    ('organisations_json', pa.string()),   # every organisation, all CORDIS roles (oxjob #123.5)
     ('content_update_date', pa.string()),
     ('ingested_at', pa.string()),
 ])
