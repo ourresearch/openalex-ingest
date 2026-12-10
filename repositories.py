@@ -199,6 +199,15 @@ EMPTY_404_HOSTS = {'oai.tudelft.nl': 20}  # host -> records on every page but a 
 # from 07:58. So every 30-day piece of a walk lost its last day. MySickle.harvest sends each window asked of such a host as
 # whole days (day_window), and LostTokenItemIterator splits its windows there only at midnight.
 DAY_WINDOW_HOSTS = {'oai.tudelft.nl'}
+# Hosts that gzip a response but send the uncompressed size as its Content-Length, so a client that accepts gzip reads the
+# whole compressed body, waits for bytes that never come, and fails with IncompleteRead ("Connection broken"). Asked for
+# identity they answer correctly. Réflexion (HEC Montréal), 9 Dec 2026, oxjob #1226: Identify 1,222 bytes declared, 534 sent
+# gzipped. MySickle.harvest also switches any other endpoint to identity on its first body cut short of its Content-Length
+# (CUT_SHORT_BODY_RE); this set only spares the listed hosts that first failed request.
+IDENTITY_ENCODING_HOSTS = frozenset({'reflexion.hec.ca'})
+# requests raises a body cut short as ChunkedEncodingError. "N more expected" means the response declared a Content-Length,
+# the shape of the bug above; a chunked stream cut short or a connection reset reads differently and keeps gzip.
+CUT_SHORT_BODY_RE = re.compile(r'IncompleteRead\(\d+ bytes read, \d+ more expected\)')
 ONE_DAY = timedelta(days=1)
 EMPTY_OAI_LIST_RE = re.compile(rb'<OAI-PMH.*<(ListRecords|ListIdentifiers)(?:\s*/>|>\s*</\1>)\s*</OAI-PMH>', re.S)
 BATCH_SIZE = 5000           # Records per S3 file
@@ -1405,7 +1414,7 @@ class EndpointHarvester:
             if sickle.fetch_via_zyte and zyte_available():
                 r = zyte_get(url, {'User-Agent': USER_AGENT})
             else:
-                r = _tls_tolerant_request('get', url, headers={'User-Agent': USER_AGENT}, **sickle.request_args)
+                r = _tls_tolerant_request('get', url, headers=sickle.request_headers(), **sickle.request_args)
         except Exception:  # noqa: BLE001 - any failure means "no": the dated error stands
             return False
         return r.status_code == 200 and b'<OAI-PMH' in (r.content or b'')[:20000]
@@ -1850,6 +1859,8 @@ class MySickle(Sickle):
         self.on_zyte_adopted = kwargs.pop('on_zyte_adopted', None)
         self.zyte_adopted = False
         self.zyte_session_init_url = None  # set when a bot-challenge page is met (see zyte_get)
+        # Ask for an uncompressed body (see IDENTITY_ENCODING_HOSTS); turned on for the rest of the run by a cut-short body.
+        self.identity_encoding = urlparse(args[0]).hostname in IDENTITY_ENCODING_HOSTS
         kwargs['max_retries'] = kwargs.get('max_retries', 3)
         for url_part, timeout in TIMEOUT_BY_URL_PART.items():
             if url_part in args[0]:
@@ -1865,6 +1876,12 @@ class MySickle(Sickle):
             if self.on_zyte_adopted:
                 self.on_zyte_adopted()
         self.logger.warning(message)
+
+    def request_headers(self):
+        headers = {'User-Agent': USER_AGENT}
+        if self.identity_encoding:
+            headers['Accept-Encoding'] = 'identity'
+        return headers
 
     def set_metrics_logger(self, metrics_logger):
         self.metrics_logger = metrics_logger
@@ -1927,7 +1944,7 @@ class MySickle(Sickle):
     def harvest(self, **kwargs):
         if urlparse(self.endpoint).hostname in DAY_WINDOW_HOSTS:
             kwargs = day_window(kwargs)
-        headers = {'User-Agent': USER_AGENT}
+        headers = self.request_headers()
         retry_wait = self.DEFAULT_RETRY_SECONDS
         attempt = 0
         blocked_attempts = 0
@@ -1944,7 +1961,8 @@ class MySickle(Sickle):
                         if doaj_api_key:
                             url += f"&api_key={doaj_api_key}"
                     if self.fetch_via_zyte and zyte_available():
-                        http_response = zyte_get(url, headers, session_init_url=self.zyte_session_init_url)
+                        # Zyte gets only our User-Agent: it forwards every header, and Accept-Encoding is its own business
+                        http_response = zyte_get(url, {'User-Agent': USER_AGENT}, session_init_url=self.zyte_session_init_url)
                     else:
                         http_response = _tls_tolerant_request('get', url, headers=headers, **self.request_args)
                 else:
@@ -2053,6 +2071,16 @@ class MySickle(Sickle):
             except (FirstHarvestDeadline, ZyteBan):
                 raise
             except Exception as e:
+                if (isinstance(e, requests.exceptions.ChunkedEncodingError) and CUT_SHORT_BODY_RE.search(str(e))
+                        and not self.identity_encoding and not (self.fetch_via_zyte and zyte_available())):
+                    # A body shorter than its Content-Length, as from a host that gzips but declares the uncompressed
+                    # size (IDENTITY_ENCODING_HOSTS). Ask for identity from here on; this retry is not counted.
+                    self.identity_encoding = True
+                    headers = self.request_headers()
+                    self.logger.warning(f"Body cut short from {self.endpoint} ({str(e)[:120]}): "
+                                        f"asking for uncompressed responses for the rest of the run")
+                    attempt -= 1
+                    continue
                 LOGGER.error(f"Error harvesting from {self.endpoint}: {str(e)}")
                 still_403 = getattr(getattr(e, 'response', None), 'status_code', None) == 403
                 if attempt >= self.max_retries or (still_403 and blocked_attempts >= len(BLOCKED_RETRY_WAITS)):
