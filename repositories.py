@@ -165,6 +165,11 @@ PACED_HOSTS = {
     # a page, even 14,000 deep. Records are stamped from 2015-11-10, most on a few import days (2015-11-24: 14,835), so it
     # is walked in 30-day pieces from a checkpoint (harvest_in_pieces), not by hour (~97K hourly pieces).
     'olympias.lib.uoi.gr': (2.0, timedelta(days=30)),
+    # CNR IRIS (463K records) and DIAL Louvain (260K) list records in no date order, so an undated walk wrote a file each time
+    # the day changed (CNR: 367,709 files for 393,119 records) and CNR hit the 6 h first-harvest deadline (11 Dec 2026, oxjob
+    # #2939). Both answer a dated day, so they are walked by day from a checkpoint: ~1,050 and ~250 pieces, not by hour.
+    'iris.cnr.it': (1.0, timedelta(days=1)),
+    'research.dial.uclouvain.be': (1.0, timedelta(days=1)),
 }
 # Hosts that rebuild their OAI index in place, at no fixed hour. While one rebuilds, every list (a day's window too) is short
 # but whole in itself, so a walk would take it and move the checkpoint past records it never listed. host -> the fewest
