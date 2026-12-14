@@ -4,6 +4,7 @@ import json
 import os
 from types import SimpleNamespace
 import unittest
+from unittest import mock
 
 from lxml import etree
 
@@ -100,6 +101,24 @@ class Walk(unittest.TestCase):
         self.assertTrue(state["done"])
         self.assertEqual(sorted(i for _, i in saved), sorted(i for i, _ in DAY if i != "oai:x:2"))
         self.assertIn("no header, skipped: oai:x:2", logged.output[0])
+
+    def test_set_is_asked_for_and_has_its_own_state_file(self):
+        h, _ = harvester()
+        h.state.pmh_set = "all-uu"
+        server = FakeServer(DAY)
+        key = B.state_key("uu", FRM, UNTIL, "all-uu")
+        self.assertNotEqual(key, B.state_key("uu", FRM, UNTIL))
+        s3 = FakeS3()
+        B.walk(h, server, s3, key, FRM, UNTIL, folder="backfill-quarantine/uu")
+        self.assertEqual(server.calls[0]["set"], "all-uu")
+        self.assertIn(key, s3.objects)
+
+    def test_set_without_a_quarantine_folder_is_refused(self):
+        base = ["backfill_window.py", "--endpoint-id", "uu", "--from", FRM, "--until", UNTIL, "--set", "all-uu"]
+        for extra in ([], ["--folder", "repositories/uu"]):
+            with mock.patch("sys.argv", base + extra), mock.patch("sys.stderr"), self.assertRaises(SystemExit) as stop:
+                B.main()
+            self.assertEqual(stop.exception.code, 2)
 
     def test_walks_the_whole_window_once(self):
         h, saved = harvester()

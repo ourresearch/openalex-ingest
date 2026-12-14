@@ -17,6 +17,8 @@ record's identifier (default: a CyberLeninka article slug). A record with no key
 --save-every-pages pages too, so a cut re-walks little even when a stretch of pages saves nothing.
 --min-interval keeps that many seconds between requests (a host's per-address limit; CyberLeninka allows 1 a second).
 --folder saves the batches outside repositories/ (a quarantine Walden does not read) until a bar passes.
+--set walks another OAI set than the registry row's (oxjob #2428: all-uu, while the daily harvest stays on the old one until the
+release). It needs --folder: records of a set the endpoint isn't on never go straight to repositories/.
 """
 import argparse
 from array import array
@@ -43,8 +45,8 @@ class LostList(Exception):
     """The server answered an error part-way through the list; the saved token stays where it was."""
 
 
-def state_key(endpoint_id, frm, until):
-    return f"{STATE_FOLDER}/{endpoint_id}/{frm}_{until}.json"
+def state_key(endpoint_id, frm, until, oai_set=None):
+    return f"{STATE_FOLDER}/{endpoint_id}/{frm}_{until}{'_' + oai_set if oai_set else ''}.json"
 
 
 def load_state(s3, key):
@@ -196,12 +198,17 @@ def main():
     ap.add_argument("--min-interval", type=float, default=0.0, help="seconds between requests")
     ap.add_argument("--folder", default=None, help="save batches under this bucket folder instead of the endpoint's "
                     "(a quarantine Walden does not read; copy the files into repositories/<endpoint>/ to release them)")
+    ap.add_argument("--set", dest="oai_set", default=None, help="walk this OAI set instead of the registry row's (with --folder)")
     a = ap.parse_args()
+    if a.oai_set and (not a.folder or a.folder.strip("/").startswith("repositories")):
+        ap.error("--set needs --folder outside repositories/")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 
     with Session() as session:
         endpoint = session.get(R.Endpoint, a.endpoint_id)
         session.expunge(endpoint)
+    if a.oai_set:
+        endpoint.pmh_set = a.oai_set  # on this detached copy only: the registry row keeps its set
     harvester = R.EndpointHarvester(endpoint, None)
     sickle = R._get_my_sickle(endpoint.pmh_url, fetch_via_zyte=bool(endpoint.fetch_via_zyte))
     stop_at = time() + a.stop_after_hours * 3600 if a.stop_after_hours else None
@@ -209,7 +216,7 @@ def main():
     held = load_held(s3, a.skip_held) if a.skip_held else None
     if held is not None:
         logger.info(f"held set: {len(held):,} keys from {a.skip_held}")
-    state = walk(harvester, sickle, s3, state_key(a.endpoint_id, a.frm, a.until),
+    state = walk(harvester, sickle, s3, state_key(a.endpoint_id, a.frm, a.until, a.oai_set),
                  a.frm, a.until, stop_at=stop_at, dry_run=a.dry_run, held=held, held_key_regex=a.held_key_regex,
                  min_interval=a.min_interval, save_every_pages=a.save_every_pages, folder=a.folder)
     logger.info(f"{a.endpoint_id} {a.frm}..{a.until}: {'done' if state['done'] else 'not done'}, "
