@@ -136,7 +136,14 @@ def walk(harvester, sickle, s3, key, frm, until, stop_at=None, dry_run=False, he
                     save_state(s3, key, state)
                 break
             raise LostList(f"{error.get('code')} at {params} after {state['saved'] + len(buffer)} records")
-        page = [Record(r) for r in xml.iterfind(f".//{OAI}record")]
+        page = []
+        for r in xml.iterfind(f".//{OAI}record"):
+            # DiVA's Uppsala feed lists one record with no header (oxjob #2428): no id to file it under, and sickle's
+            # Record raises on it, so every rerun would stop on the same page
+            if r.find(f"{OAI}header") is None:
+                logger.warning(f"{key}: a record with no header, skipped: {' '.join(''.join(r.itertext()).split())[:150]}")
+                continue
+            page.append(Record(r))
         listed += len(page)
         pages += 1
         if held is not None:
