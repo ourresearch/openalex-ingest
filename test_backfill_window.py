@@ -81,6 +81,26 @@ FRM, UNTIL = "2026-11-24T00:00:00Z", "2026-11-25T00:00:00Z"
 
 
 class Walk(unittest.TestCase):
+    def test_a_record_with_no_header_is_skipped_and_logged(self):
+        """DiVA's Uppsala feed lists one (oxjob #2428); sickle's Record raises on it."""
+        h, saved = harvester()
+        server = FakeServer(DAY)
+        listed = server.harvest
+
+        def harvest(**params):
+            answer = listed(**params)
+            if params.get("resumptionToken") == "w/2":
+                record = answer.xml.find(f".//{B.OAI}record")
+                record.remove(record.find(f"{B.OAI}header"))
+            return answer
+
+        server.harvest = harvest
+        with self.assertLogs("backfill", "WARNING") as logged:
+            state = B.walk(h, server, FakeS3(), KEY, FRM, UNTIL)
+        self.assertTrue(state["done"])
+        self.assertEqual(sorted(i for _, i in saved), sorted(i for i, _ in DAY if i != "oai:x:2"))
+        self.assertIn("no header, skipped: oai:x:2", logged.output[0])
+
     def test_walks_the_whole_window_once(self):
         h, saved = harvester()
         s3, server = FakeS3(), FakeServer(DAY)
