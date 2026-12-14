@@ -131,6 +131,9 @@ TIMEOUT_BY_URL_PART = {
     'repositorio.unicamp.br/oai': (REQUEST_TIMEOUT, 300),
     # Liverpool EPrints: pages answer in 0.4-5 s, but some went past 60 s and ended its first walk (oxjob #1287)
     'livrepository.liverpool.ac.uk/cgi/oai2': (REQUEST_TIMEOUT, 180),
+    # University of Warsaw: from a datacenter every request, an empty window too, took 30-64 s to answer, TLS handshake
+    # included, so its walk died at 400 records on the 30 s timeout (14 Dec 2026, oxjob #1013)
+    'repozytorium.uw.edu.pl/server/oai': (120, 300),
 }
 # A plain 403 (not a Cloudflare challenge, which switches the endpoint to Zyte) paces the host
 # (one request every SLOW_HOST_INTERVAL s, doubling per further 403) and gets one retry after
@@ -165,6 +168,11 @@ PACED_HOSTS = {
     # a page, even 14,000 deep. Records are stamped from 2015-11-10, most on a few import days (2015-11-24: 14,835), so it
     # is walked in 30-day pieces from a checkpoint (harvest_in_pieces), not by hour (~97K hourly pieces).
     'olympias.lib.uoi.gr': (2.0, timedelta(days=30)),
+    # CTU Prague (69K records, 46-68 s a page) and Odesa (44K): a whole walk takes 8-9 h, past the 6 h first-harvest deadline
+    # and past PIECE_AFTER_SECONDS, which would start it again by the hour (~137K and ~167K pieces). An empty 30-day window
+    # answers in under 1 s, so both are walked in 30-day pieces from a checkpoint (14 Dec 2026, oxjob #1013).
+    'dspace.cvut.cz': (1.0, timedelta(days=30)),
+    'dspace.onu.edu.ua': (1.0, timedelta(days=30)),
     # CNR IRIS (463K records) and DIAL Louvain (260K) list records in no date order, so an undated walk wrote a file each time
     # the day changed (CNR: 367,709 files for 393,119 records) and CNR hit the 6 h first-harvest deadline (11 Dec 2026, oxjob
     # #2939). Both answer a dated day, so they are walked by day from a checkpoint: ~1,050 and ~250 pieces, not by hour.

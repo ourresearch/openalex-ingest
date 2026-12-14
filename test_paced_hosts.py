@@ -353,6 +353,15 @@ class Pacing(unittest.TestCase):
         self.assertEqual(calls[0], ("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"))
         self.assertEqual((len(calls), saved, in_pieces), (3, ["a", "b"], False))
 
+    def test_cvut_and_odesa_are_walked_by_30_days(self):  # oxjob #1013, 14 Dec 2026; Odesa's OAI URL has a port
+        for url in ("http://dspace.cvut.cz/server/oai/request", "http://dspace.onu.edu.ua:8080/server/oai/request"):
+            calls, saved, in_pieces = self._walk_pieces(url, datetime(2026, 9, 1), date(2026, 11, 22))
+            self.assertEqual(calls[0], ("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"))
+            self.assertEqual((len(calls), saved, in_pieces), (3, ["a", "b"], False))
+
+    def test_warsaw_gets_a_longer_timeout(self):  # oxjob #1013
+        self.assertEqual(R.MySickle("https://repozytorium.uw.edu.pl/server/oai/request").request_args["timeout"], (120, 300))
+
     @staticmethod
     def _walk_pieces(url, first, last, in_pieces=True, sizes=None):
         """sizes: the whole-list sizes a WHOLE_LIST_FLOOR host answers, one per check (a size check on any other host fails)."""
