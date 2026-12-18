@@ -37,8 +37,13 @@ class S3Folder(unittest.TestCase):
         self.assertEqual(R.s3_folder(ep("irdb_nii_ac_jp", "jpcoar_2.0")), "irdb")
 
     def test_held_endpoint_goes_under_held(self):
-        # oxjob #3127: nothing in production reads held/
-        self.assertEqual(R.s3_folder(ep("094c7585538cba87263", "oai_dc")), "held/repositories/094c7585538cba87263")
+        # nothing in production reads held/
+        with patch.object(R, "HELD_ENDPOINTS", {"094c7585538cba87263"}):
+            self.assertEqual(R.s3_folder(ep("094c7585538cba87263", "oai_dc")), "held/repositories/094c7585538cba87263")
+
+    def test_released_muse_goes_under_repositories(self):
+        # oxjob #3127: Project MUSE released 18 Dec 2026, read by repo_items again
+        self.assertEqual(R.s3_folder(ep("094c7585538cba87263", "oai_dc")), "repositories/094c7585538cba87263")
 
     def test_held_wraps_every_route(self):
         with patch.object(R, "HELD_ENDPOINTS", {"hal_tei", "83acdeb0a2b75a2e162"}):

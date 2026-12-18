@@ -135,7 +135,7 @@ class SaveBatch(unittest.TestCase):
         h, s3 = harvester(), FakeS3()
         h.save_batch(s3, "bucket", 5, [rec("oai:x:1", GOOD), rec("oai:x:2", MATHML), rec("oai:x:4", HOPELESS)], "2016-09-07")
         (main_key, (main, meta)), = [(k, v) for k, v in s3.put.items() if not k.startswith("malformed/")]
-        self.assertTrue(main_key.startswith("held/repositories/094c7585538cba87263/2016/09/07/"))
+        self.assertTrue(main_key.startswith("repositories/094c7585538cba87263/2016/09/07/"))
         self.assertEqual(meta["record_count"], "2")
         self.assertEqual(len(ET.fromstring(main)), 2)
         (aside_key, (aside, aside_meta)), = [(k, v) for k, v in s3.put.items() if k.startswith("malformed/")]

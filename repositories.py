@@ -284,9 +284,9 @@ OMEGA_PSIR_ENDPOINTS = {
 # Endpoints whose files go under held/<their usual folder>/, which nothing in production reads (a sibling of
 # OPENAIRE_TRIAL_FOLDER, which stages oai_openaire feeds the same way). A release copies the records that passed a check
 # to the usual folder; the endpoint stays here until its ongoing records pass the same check on their way in.
-# Project MUSE (oxjob #3127): its OAI records carry no DOI, and two in three of its new books already have a visible
-# OpenAlex copy, so unchecked records would land as visible duplicates.
-HELD_ENDPOINTS = {"094c7585538cba87263"}
+# Project MUSE (094c7585538cba87263, oxjob #3127) was held from 8 to 18 Dec 2026 and released once walden stopped a MUSE
+# record from starting a work on its title alone (it binds by its page's DOI or the location matcher, or waits).
+HELD_ENDPOINTS = set()
 HELD_S3_FOLDER = "held"
 
 
