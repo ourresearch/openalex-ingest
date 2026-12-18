@@ -1940,6 +1940,20 @@ class MySickle(Sickle):
         http_response._content = cleaned
         LOGGER.warning(f"Stripped {n} invalid XML control character(s) from {self.endpoint}")
 
+    # A closing tag typed with '?' for '/' (`<?em>` for `</em>`) opens a processing instruction that never ends: lxml's
+    # recovering parser drops everything after it, the page's resumption token too, so the walk ends there and calls
+    # itself complete. Project MUSE's article/731919 (2019-08-14) cut every daily MUSE walk to 487 records from 10 Dec
+    # 2026 (oxjob #3127). A PI must end in '?>', so `<?name>` is never well-formed: a clean page is left as received.
+    _XML_STRAY_PI = re.compile(rb'<\?([A-Za-z_][\w.-]*)>')
+
+    def _repair_stray_pis(self, http_response):
+        content = http_response.content
+        if not self._XML_STRAY_PI.search(content):
+            return
+        repaired, n = self._XML_STRAY_PI.subn(rb'</\1>', content)
+        http_response._content = repaired
+        LOGGER.warning(f"Read {n} '<?name>' as a closing tag from {self.endpoint}")
+
     def _strip_php_notice_prefix(self, http_response):
         content = http_response.content
         start = content.find(b'<?xml')
@@ -2071,6 +2085,7 @@ class MySickle(Sickle):
                     raise Exception("Empty response received from server")
                 self._strip_php_notice_prefix(http_response)
                 self._strip_invalid_xml_chars(http_response)
+                self._repair_stray_pis(http_response)
                 response_start = http_response.text.strip()[:100].lower()
                 if not (response_start.startswith('<?xml') or response_start.startswith('<oai-pmh')):
                     # A bot wall answers 200 with an HTML challenge page (HAL puts Anubis in front of
