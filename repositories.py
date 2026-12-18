@@ -1954,6 +1954,36 @@ class MySickle(Sickle):
         http_response._content = repaired
         LOGGER.warning(f"Read {n} '<?name>' as a closing tag from {self.endpoint}")
 
+    # A closing tag for an element the page never opens (HTML's `</br>` for a line break, or a typo like `</bk>`) is a
+    # mismatch: lxml's recovering parser drops the rest of the page and its resumption token, as with `<?name>` above.
+    # Project MUSE's Leonardo book reviews (article/761624 of 2020-07-25 has "Cinematic Medium</br> by ...", others
+    # `</bk>`) cut its walk to 67,436 of 569,411 records on 18 Dec 2026 (oxjob #3127). Such a closer becomes the space
+    # it stands for. Only names with no opening tag anywhere on the page are touched, so a well-formed page (where every
+    # closer has its opener) is always left as received.
+    # shortcut: a name that opens somewhere on the page is never repaired, even where one of its closers is stray;
+    # pair closers to openers with a stack if a feed ever breaks that way. A literal closer inside CDATA would be
+    # rewritten too: no OAI feed seen so far puts markup in CDATA.
+    _XML_CLOSER = re.compile(rb'</([A-Za-z_][\w.:-]*)\s*>')
+
+    def _repair_unopened_closers(self, http_response):
+        content = http_response.content
+        stray = {name for name in set(self._XML_CLOSER.findall(content))
+                 if not re.search(rb'<' + re.escape(name) + rb'[\s/>]', content)}
+        if not stray:
+            return
+        n = 0
+
+        def fix(m):
+            nonlocal n
+            if m.group(1) not in stray:
+                return m.group(0)
+            n += 1
+            return b' '
+
+        http_response._content = self._XML_CLOSER.sub(fix, content)
+        names = ", ".join(sorted(f"</{x.decode(errors='replace')}>" for x in stray))
+        LOGGER.warning(f"Read {n} closing tag(s) the page never opens ({names}) as a space from {self.endpoint}")
+
     def _strip_php_notice_prefix(self, http_response):
         content = http_response.content
         start = content.find(b'<?xml')
@@ -2086,6 +2116,7 @@ class MySickle(Sickle):
                 self._strip_php_notice_prefix(http_response)
                 self._strip_invalid_xml_chars(http_response)
                 self._repair_stray_pis(http_response)
+                self._repair_unopened_closers(http_response)
                 response_start = http_response.text.strip()[:100].lower()
                 if not (response_start.startswith('<?xml') or response_start.startswith('<oai-pmh')):
                     # A bot wall answers 200 with an HTML challenge page (HAL puts Anubis in front of
