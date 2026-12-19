@@ -39,7 +39,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-3"
+VERSION = "language-archive-dc-4"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -78,11 +78,38 @@ def _key(text):
     return re.sub(r"[^\w]", "", (text or "").lower())
 
 
+def _words(text):
+    return re.findall(r"[^\W_]+", (text or "").lower())
+
+
+def _within(small, big):
+    """small's words, in order, as a run of big's words ("R04Aug27" is within "R04Aug27_001_025"; "1" is not within
+    "Session 1992")."""
+    a, b = _words(small), _words(big)
+    return bool(a) and any(b[i:i + len(a)] == a for i in range(len(b) - len(a) + 1))
+
+
+def _anonymised_words(component):
+    """Words (4+ letters) of the names of the people the record marks Anonymized."""
+    out = set()
+    for a in _walk(component, "Actor"):
+        if _text(_kid(a, "Anonymized")).lower() == "true":
+            for tag in ("FullName", "Name", "GivenName", "FamilyName"):
+                out.update(w for w in _words(_real(_text(_kid(a, tag)))) if len(w) >= 4 and w.isalpha())
+    return out
+
+
 def title_of(component):
-    """The one title the record carries (see the module docstring)."""
+    """The one title the record carries (see the module docstring). A session's Name is added to its Title only when it
+    says more and never when it would add the name of a person the record marks anonymised (179 sessions: "LDB_Lasso"
+    stays "LDB_Lasso", never "... (Leonid Bol'in - Lasso)"); the archive's own Title is kept as it is."""
     name, title = _real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))
-    if title and name and _local(component.tag) not in COLLECTION_KINDS and _key(name) not in _key(title):
-        return f"{title} ({name})"
+    if title and name and _local(component.tag) not in COLLECTION_KINDS:
+        hidden = _anonymised_words(component) & (set(_words(name)) - set(_words(title)))
+        if _within(title, name) and not _within(name, title) and not hidden:  # the Name holds the Title, and more
+            return name
+        if not _within(name, title) and not hidden:
+            return f"{title} ({name})"
     return title or name or _deep_title(component)
 
 

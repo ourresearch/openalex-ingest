@@ -132,6 +132,22 @@ class Rewrite(unittest.TestCase):
         L.normalise(r)
         self.assertEqual(dc(r, "title"), ["Family, 25aug1992"])  # the Name only repeats the Title
 
+    def test_session_name_words(self):
+        """The Name is added by words, not characters; a Name holding the Title replaces it; a Name never adds the name
+        of a person the record marks anonymised."""
+        r = element(PHOTO_SESSION.replace("<cmd:Title>R04Aug27_001_025</cmd:Title>", "<cmd:Title>R04Aug27</cmd:Title>"))
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["R04Aug27_001_025"])
+        r = element(SESSION.replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>1</cmd:Name>")
+                    .replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title>Session 1992</cmd:Title>"))
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["Session 1992 (1)"])
+        r = element(SESSION.replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>Leonid Bolin - Lasso</cmd:Name>")
+                    .replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title>LDB_Lasso</cmd:Title>")
+                    .replace("<cmd:FullName>Father Family</cmd:FullName>", "<cmd:FullName>Leonid Bolin</cmd:FullName>"))
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["LDB_Lasso"])
+
     def test_deleted_record_untouched(self):
         r = element(DELETED)
         self.assertFalse(L.normalise(r))
