@@ -292,7 +292,10 @@ LANGUAGE_ARCHIVE_ENDPOINTS = {"vhz35xysfiosw3jk2ihs"}
 # to the usual folder; the endpoint stays here until its ongoing records pass the same check on their way in.
 # Project MUSE (094c7585538cba87263, oxjob #3127) was held from 8 to 18 Dec 2026 and released once walden stopped a MUSE
 # record from starting a work on its title alone (it binds by its page's DOI or the location matcher, or waits).
-HELD_ENDPOINTS = set()
+# The Language Archive (vhz35xysfiosw3jk2ihs, oxjob #3749) is held for its first harvest: night A plans every record's
+# work from exactly these files (oxjobs work/held_harvest.py), then work/release_held.sh copies them to repositories/
+# and this set goes back to empty, so its daily records land as usual.
+HELD_ENDPOINTS = {"vhz35xysfiosw3jk2ihs"}
 HELD_S3_FOLDER = "held"
 
 

@@ -98,6 +98,16 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc(r, "date"), [])
         self.assertEqual(dc(r, "creator"), [])
 
+    def test_name_without_anonymised_names(self):
+        """With no Title, the Name is shown without an anonymised person's name, never dropped."""
+        r = element(SESSION.replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title></cmd:Title>")
+                    .replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>Snowman/Turkish/Hatice/Cycle1</cmd:Name>")
+                    .replace("<cmd:FullName>Mother Family</cmd:FullName>", "<cmd:FullName>Hatice Y.</cmd:FullName>"))
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["Snowman/Turkish/Cycle1"])
+        self.assertEqual(L._redact("Frog goes to dinner (Mayer, 1974) - Ton", {"ton"}), "Frog goes to dinner (Mayer, 1974)")
+        self.assertEqual(L._redact("TAK Narrative Task - second session - Delano", {"delano"}), "TAK Narrative Task - second session")
+
     def test_titles_kept_deeper(self):
         r = element(VALID)
         L.normalise(r)
@@ -117,7 +127,8 @@ class Rewrite(unittest.TestCase):
         L.normalise(r)
         self.assertEqual(dc(r, "creator"), ["Kurt Kreppner"])  # FullName a placeholder: Name
         self.assertEqual(dc(r, "date"), ["1992-08-25"])
-        self.assertEqual(dc(r, "title"), ["MPIB_Family_1992-08-25"])
+        # no Title: the Name, without the words of anyone marked anonymised ("Father Family" ...)
+        self.assertEqual(dc(r, "title"), ["MPIB_1992-08-25"])
         self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7"])
         not_cmd = element('''<record><header><identifier>oai:www.mpi.nl:x</identifier></header><metadata><oai_dc:dc xmlns:oai_dc="http://www.openarchives.org/OAI/2.0/oai_dc/"/></metadata></record>''')
         with self.assertRaises(ValueError):

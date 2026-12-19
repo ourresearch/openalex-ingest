@@ -39,7 +39,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-4"
+VERSION = "language-archive-dc-5"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -74,10 +74,6 @@ def _real(text):
     return "" if PLACEHOLDER.match(text or "") else text
 
 
-def _key(text):
-    return re.sub(r"[^\w]", "", (text or "").lower())
-
-
 def _words(text):
     return re.findall(r"[^\W_]+", (text or "").lower())
 
@@ -90,27 +86,46 @@ def _within(small, big):
 
 
 def _anonymised_words(component):
-    """Words (4+ letters) of the names of the people the record marks Anonymized."""
+    """Words (3+ letters) of the names of the people the record marks Anonymized, Actors and Contributors. A code
+    ("P01") is no one's name; a common word caught here only keeps a Name out of the title, never puts one in."""
     out = set()
-    for a in _walk(component, "Actor"):
+    for a in _walk(component, "Actor") + _walk(component, "Contributor"):
         if _text(_kid(a, "Anonymized")).lower() == "true":
             for tag in ("FullName", "Name", "GivenName", "FamilyName"):
-                out.update(w for w in _words(_real(_text(_kid(a, tag)))) if len(w) >= 4 and w.isalpha())
+                out.update(w for w in _words(_real(_text(_kid(a, tag)))) if len(w) >= 3 and w.isalpha())
     return out
 
 
 def title_of(component):
     """The one title the record carries (see the module docstring). A session's Name is added to its Title only when it
     says more and never when it would add the name of a person the record marks anonymised (179 sessions: "LDB_Lasso"
-    stays "LDB_Lasso", never "... (Leonid Bol'in - Lasso)"); the archive's own Title is kept as it is."""
+    stays "LDB_Lasso", never "... (Leonid Bol'in - Lasso)"); the archive's own Title is kept as it is. With no Title,
+    the Name (else a title found deeper) is used without the words of such a name (2,570 sessions on the 19 Dec walk)."""
     name, title = _real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))
+    anon = _anonymised_words(component)
     if title and name and _local(component.tag) not in COLLECTION_KINDS:
-        hidden = _anonymised_words(component) & (set(_words(name)) - set(_words(title)))
+        hidden = anon & (set(_words(name)) - set(_words(title)))
         if _within(title, name) and not _within(name, title) and not hidden:  # the Name holds the Title, and more
             return name
         if not _within(name, title) and not hidden:
             return f"{title} ({name})"
-    return title or name or _deep_title(component)
+    if title:
+        return title
+    return _redact(name or _deep_title(component), anon)
+
+
+def _redact(text, hidden):
+    """text without the words in `hidden`, each with the separator after it (before it, at the end):
+    "Snowman/Turkish/Hatice/Cycle1" -> "Snowman/Turkish/Cycle1" when Hatice is an anonymised child's name."""
+    parts = re.split(r"([^\W_]+)", text or "")  # separator, word, separator, word, ..., separator
+    out = [parts[0]]
+    for i in range(1, len(parts), 2):
+        if parts[i].lower() in hidden:
+            if i + 2 >= len(parts) and len(out) > 1:  # the last word: drop the separator before it, brackets kept
+                out[-1] = re.sub(r"[\s/_,;:.-]+$", "", out[-1])
+            continue
+        out += [parts[i], parts[i + 1]]
+    return "".join(out).strip(" -/_,;:.")
 
 
 def _walk(el, name):
