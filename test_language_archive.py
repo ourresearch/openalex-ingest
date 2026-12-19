@@ -54,7 +54,7 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc(r, "creator"), ["Kurt Kreppner"])
         self.assertEqual(dc(r, "contributor"), [])
         self.assertNotIn("Child1", ET.tostring(r, encoding="unicode"))
-        self.assertEqual(dc(r, "title"), ["Family, 25aug1992", "MPIB_Family_1992-08-25"])
+        self.assertEqual(dc(r, "title"), ["Family, 25aug1992"])  # one: Repo.py keeps the LAST repeated dc:title
         self.assertEqual(dc(r, "date"), ["1992-08-25"])
         self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7"])
         self.assertEqual(dc(r, "type"), ["dataset"])
@@ -105,6 +105,23 @@ class Rewrite(unittest.TestCase):
         r = element(SL_TLA)
         L.normalise(r)
         self.assertEqual(dc(r, "title"), ["Nedelina_Ivanova_syntax_tasks_2"])  # not the report's
+
+    def test_review_v1_rules(self):
+        """Placeholders are no names or titles; a date range or time keeps its first day; hdl: handles become URLs;
+        metadata that is not CMD raises instead of being emptied."""
+        xml = (SESSION.replace("<cmd:FullName>Kurt Kreppner</cmd:FullName>", "<cmd:FullName>Unspecified</cmd:FullName>")
+               .replace("<cmd:Date>1992-08-25</cmd:Date>", "<cmd:Date>1992-08-25/1992-08-26</cmd:Date>")
+               .replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title>Unknown</cmd:Title>")
+               .replace(">https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7<", ">hdl:1839/00-0000-0000-0014-DDEB-7<"))
+        r = element(xml)
+        L.normalise(r)
+        self.assertEqual(dc(r, "creator"), ["Kurt Kreppner"])  # FullName a placeholder: Name
+        self.assertEqual(dc(r, "date"), ["1992-08-25"])
+        self.assertEqual(dc(r, "title"), ["MPIB_Family_1992-08-25"])
+        self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7"])
+        not_cmd = element('''<record><header><identifier>oai:www.mpi.nl:x</identifier></header><metadata><oai_dc:dc xmlns:oai_dc="http://www.openarchives.org/OAI/2.0/oai_dc/"/></metadata></record>''')
+        with self.assertRaises(ValueError):
+            L.normalise(not_cmd)
 
     def test_deleted_record_untouched(self):
         r = element(DELETED)

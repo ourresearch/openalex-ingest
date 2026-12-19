@@ -7,21 +7,25 @@ for a session. The CMD record says who is who: an IMDI session (`lat-session`) h
 Participant, Speaker, Consultant ...), a FLAT deposit (`MPI_Bundle`, `MPI_Collection`) has Contributors with Roles.
 
 normalise() replaces the record's CMD with an oai_dc wrapper holding:
-- dc:title: the record's Title, else its Name; the Name as a second title when it differs;
+- dc:title: ONE title, the record's Title, else its Name, else one found deeper (Repo.py keeps the LAST of repeated
+  dc:title elements, so a second title would replace the first); placeholders ("Unspecified") never count;
 - dc:creator: only the people the record gives the role Researcher (a role list such as "photographer,collector,
   researcher" counts), by full name, each once, never an anonymised one. Nobody else is copied: participants, speakers
   and their codes are not authors (#3749, RULINGS § 3 "Work types, components") and their names stay out of our files;
-- dc:date: the record's Date when it is a date (sessions; FLAT deposits), never "Unspecified";
+- dc:date: the date that opens the record's Date (a range "1992-08-25/1992-08-26" or a time keeps its first day),
+  never "Unspecified";
 - dc:description: its descriptions, English first;
 - dc:identifier: its handle (https://hdl.handle.net/1839/...), the landing page every copy of it we hold already uses;
 - dc:type: dataset (a recording session, a collection of them, a deposit bundle);
 - dc:language: the first content language's ISO 639-3 code; dc:publisher: the archive;
-- dc:relation: "project: <the record's Project title>", the study it was made for. Walden reads it to find which
-  collection is the study (the largest one whose records all name one project); Repo.py takes no URL from it.
+- dc:relation: "project: <the record's Project title>", the project it was made for (evidence for the study cut;
+  Repo.py takes no URL from it).
 The header (identifier, datestamp, setSpec) is untouched: each record's setSpec names the collection record it sits in,
 which walden turns into its parent link.
-Records in any other shape still lose their CMD (so no CMD namespace reaches the batch file and shifts the oai_dc
+Records in any other CMD shape still lose their CMD (so no CMD namespace reaches the batch file and shifts the oai_dc
 wrapper's prefix) and keep whatever of the above they carry; one with no title is dropped by Repo.py as any other.
+A record whose metadata is not CMD at all (the endpoint registered with another metadata prefix) raises: rewriting it
+would drop every field, and repo_parsed keeps the first copy of a record forever.
 """
 import re
 
@@ -32,10 +36,12 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-1"
+VERSION = "language-archive-dc-2"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
-DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
+DATE = re.compile(r"^(\d{4}(?:-\d{2}(?:-\d{2})?)?)(?:$|[/T ]|\s*-\s*\d{4})")  # the date a value opens with
+# placeholders the archive writes where it knows nothing: never a name or a title
+PLACEHOLDER = re.compile(r"(?i)^(unspecified|unknown|anonymi[sz]ed|anonymous|n/?a|none|null|-+|\?+)$")
 ROLE_SPLIT = re.compile(r"[,;/]")
 
 
@@ -58,6 +64,10 @@ def _kids(el, name):
     return [c for c in (el if el is not None else ()) if _local(c.tag) == name]
 
 
+def _real(text):
+    return "" if PLACEHOLDER.match(text or "") else text
+
+
 def _walk(el, name):
     return [d for d in el.iter() if _local(d.tag) == name] if el is not None else []
 
@@ -76,9 +86,9 @@ def researchers(component):
     for person in _walk(component, "Actor") + _walk(component, "Contributor"):
         if not is_researcher(person) or _text(_kid(person, "Anonymized")).lower() == "true":
             continue
-        name = _text(_kid(person, "FullName")) or _text(_kid(person, "Name"))
+        name = _real(_text(_kid(person, "FullName"))) or _real(_text(_kid(person, "Name")))
         if not name:
-            given, family = _text(_kid(person, "GivenName")), _text(_kid(person, "FamilyName"))
+            given, family = _real(_text(_kid(person, "GivenName"))), _real(_text(_kid(person, "FamilyName")))
             name = " ".join(x for x in (given, family) if x)
         if name and name not in out:
             out.append(name)
@@ -127,7 +137,7 @@ NOT_THE_RECORD = re.compile(r"(?i)actor|contributor|creator|person|participant|s
 def _deep_title(component):
     # SL-TLA records are elicitation materials: their own name is ElicitationMaterialName (their Title is the
     # report they come from)
-    own = next((_text(e) for e in _walk(component, "ElicitationMaterialName") if _text(e)), "") if component is not None else ""
+    own = next((_text(e) for e in _walk(component, "ElicitationMaterialName") if _real(_text(e))), "") if component is not None else ""
     if own:
         return own
     found = {}
@@ -136,7 +146,7 @@ def _deep_title(component):
             name = _local(c.tag)
             if NOT_THE_RECORD.search(name):
                 continue
-            if name in TITLE_TAGS and name not in found and _text(c):
+            if name in TITLE_TAGS and name not in found and _real(_text(c)):
                 found[name] = _text(c)
             walk(c)
     if component is not None:
@@ -156,17 +166,22 @@ def normalise(record):
     if metadata is None or not len(metadata):
         return False  # a deleted record: header only
     cmd = metadata[0]
+    if _local(cmd.tag) != "CMD":
+        raise ValueError(f"The Language Archive record {record.findtext(f'{OAI}header/{OAI}identifier')} carries "
+                         f"<{_local(cmd.tag)}>, not CMD: register the endpoint with metadataPrefix=cmd")
     header = _kid(cmd, "Header")
     components = _kid(cmd, "Components")
     component = components[0] if components is not None and len(components) else None
     handle = _text(_kid(header, "MdSelfLink"))
-    name, title = _text(_kid(component, "Name")), _text(_kid(component, "Title"))
-    date = _text(_kid(component, "Date"))
+    if handle.startswith("hdl:"):
+        handle = "https://hdl.handle.net/" + handle[4:]
+    name, title = _real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))
+    date = DATE.match(_text(_kid(component, "Date")))
     fields = [
-        ("title", [title or name or _deep_title(component)] + ([name] if title and name and name != title else [])),
+        ("title", [t for t in [title or name or _deep_title(component)] if t]),
         ("creator", researchers(component)),
         ("description", _descriptions(component)),
-        ("date", [date] if DATE.match(date) else []),
+        ("date", [date.group(1)] if date else []),
         ("type", ["dataset"]),
         ("identifier", [handle] if handle.startswith("http") else []),
         ("language", [l for l in [_language(component)] if l]),
