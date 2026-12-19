@@ -99,7 +99,7 @@ def _anonymised_words(component):
 def title_of(component):
     """The one title the record carries (see the module docstring). A session's Name is added to its Title only when it
     says more and never when it would add the name of a person the record marks anonymised (179 sessions: "LDB_Lasso"
-    stays "LDB_Lasso", never "... (Leonid Bol'in - Lasso)"); the archive's own Title is kept as it is. With no Title,
+    stays "LDB_Lasso", never "... (<the person's name> - Lasso)"); the archive's own Title is kept as it is. With no Title,
     the Name (else a title found deeper) is used without the words of such a name (2,570 sessions on the 19 Dec walk)."""
     name, title = _real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))
     anon = _anonymised_words(component)
@@ -116,7 +116,7 @@ def title_of(component):
 
 def _redact(text, hidden):
     """text without the words in `hidden`, each with the separator after it (before it, at the end):
-    "Snowman/Turkish/Hatice/Cycle1" -> "Snowman/Turkish/Cycle1" when Hatice is an anonymised child's name."""
+    "Snowman/Turkish/Ayla/Cycle1" -> "Snowman/Turkish/Cycle1" when Ayla is an anonymised child's name (a made-up name)."""
     parts = re.split(r"([^\W_]+)", text or "")  # separator, word, separator, word, ..., separator
     out = [parts[0]]
     for i in range(1, len(parts), 2):

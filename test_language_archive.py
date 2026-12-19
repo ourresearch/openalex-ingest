@@ -101,12 +101,12 @@ class Rewrite(unittest.TestCase):
     def test_name_without_anonymised_names(self):
         """With no Title, the Name is shown without an anonymised person's name, never dropped."""
         r = element(SESSION.replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title></cmd:Title>")
-                    .replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>Snowman/Turkish/Hatice/Cycle1</cmd:Name>")
-                    .replace("<cmd:FullName>Mother Family</cmd:FullName>", "<cmd:FullName>Hatice Y.</cmd:FullName>"))
+                    .replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>Snowman/Turkish/Ayla/Cycle1</cmd:Name>")
+                    .replace("<cmd:FullName>Mother Family</cmd:FullName>", "<cmd:FullName>Ayla Example</cmd:FullName>"))
         L.normalise(r)
         self.assertEqual(dc(r, "title"), ["Snowman/Turkish/Cycle1"])
-        self.assertEqual(L._redact("Frog goes to dinner (Mayer, 1974) - Ton", {"ton"}), "Frog goes to dinner (Mayer, 1974)")
-        self.assertEqual(L._redact("TAK Narrative Task - second session - Delano", {"delano"}), "TAK Narrative Task - second session")
+        self.assertEqual(L._redact("Frog goes to dinner (Mayer, 1974) - Tim", {"tim"}), "Frog goes to dinner (Mayer, 1974)")
+        self.assertEqual(L._redact("TAK Narrative Task - second session - Tomas", {"tomas"}), "TAK Narrative Task - second session")
 
     def test_titles_kept_deeper(self):
         r = element(VALID)
@@ -153,9 +153,9 @@ class Rewrite(unittest.TestCase):
                     .replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title>Session 1992</cmd:Title>"))
         L.normalise(r)
         self.assertEqual(dc(r, "title"), ["Session 1992 (1)"])
-        r = element(SESSION.replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>Leonid Bolin - Lasso</cmd:Name>")
+        r = element(SESSION.replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>Ivo Example - Lasso</cmd:Name>")
                     .replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title>LDB_Lasso</cmd:Title>")
-                    .replace("<cmd:FullName>Father Family</cmd:FullName>", "<cmd:FullName>Leonid Bolin</cmd:FullName>"))
+                    .replace("<cmd:FullName>Father Family</cmd:FullName>", "<cmd:FullName>Ivo Example</cmd:FullName>"))
         L.normalise(r)
         self.assertEqual(dc(r, "title"), ["LDB_Lasso"])
 
