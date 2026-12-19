@@ -29,6 +29,13 @@ BUNDLE = """<record><header><identifier>oai:www.mpi.nl:mpi_1839_1bc09b47_849b_48
 # tla_1839_00_0000_0000_0009_8262_2, renamed).
 CORPUS = """<record><header><identifier>oai:www.mpi.nl:tla_1839_00_0000_0000_0009_8262_2</identifier><datestamp>2018-04-06T11:01:04Z</datestamp><setSpec>tla_1839_00_0000_0000_0008_E89E_2</setSpec></header><metadata><cmd:CMD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1"><Header xmlns="http://www.clarin.eu/cmd/" xmlns:lat="http://lat.mpi.nl/"><MdCreator>IMDI API</MdCreator><cmd:MdSelfLink lat:flatURI="tla:1839_00_0000_0000_0009_8262_2">https://hdl.handle.net/1839/00-0000-0000-0009-8262-2</cmd:MdSelfLink><MdProfile>clarin.eu:cr1:p_1407745712064</MdProfile></Header><Resources xmlns="http://www.clarin.eu/cmd/"><JournalFileProxyList/></Resources><Components xmlns="http://www.clarin.eu/cmd/"><lat-corpus CollectionLevel="SubCollection"><Name>Family</Name><Title>Family</Title><CorpusLink ref="d1"><Name>MPIB_Family_1991-06-25</Name></CorpusLink><descriptions><Description xml:lang="eng">Sessions of one family</Description></descriptions></lat-corpus></Components></cmd:CMD></metadata></record>"""
 
+# CLARIN NL profiles keep the record's title one level down (VALID: Session/Title; trimmed from
+# tla_1839_00_6A499029_872C_4F17_AC57_4A7E36C24C9F), or as the elicitation material's name (SL-TLA, whose
+# Project/Title is the report it comes from; trimmed from tla_1839_00_46D21848_87F1_487B_A48B_476B838DC041).
+VALID = """<record><header><identifier>oai:www.mpi.nl:tla_1839_00_6A499029_872C_4F17_AC57_4A7E36C24C9F</identifier><datestamp>2020-01-01T00:00:00Z</datestamp><setSpec>tla_1839_00_x</setSpec></header><metadata><cmd:CMD xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1"><cmd:Header><cmd:MdSelfLink>https://hdl.handle.net/1839/00-6A499029-872C-4F17-AC57-4A7E36C24C9F</cmd:MdSelfLink></cmd:Header><cmd:Components><cmd:VALID><cmd:Session><cmd:Name>X_4</cmd:Name><cmd:Title>Mixed: SL Hearing Parents 4</cmd:Title><cmd:Project><cmd:Title>Geschreven tweede taalverwerving</cmd:Title></cmd:Project><cmd:Actors><cmd:Actor><cmd:Name>anonymised</cmd:Name></cmd:Actor></cmd:Actors></cmd:Session></cmd:VALID></cmd:Components></cmd:CMD></metadata></record>"""
+
+SL_TLA = """<record><header><identifier>oai:www.mpi.nl:tla_1839_00_46D21848_87F1_487B_A48B_476B838DC041</identifier><datestamp>2020-01-01T00:00:00Z</datestamp><setSpec>tla_1839_00_y</setSpec></header><metadata><cmd:CMD xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1"><cmd:Header><cmd:MdSelfLink>https://hdl.handle.net/1839/00-46D21848-87F1-487B-A48B-476B838DC041</cmd:MdSelfLink></cmd:Header><cmd:Components><cmd:SL-TLA><cmd:ElicitationMaterialName>Nedelina_Ivanova_syntax_tasks_2</cmd:ElicitationMaterialName><cmd:Project><cmd:Title>Children's expressive skills in Icelandic Sign Language</cmd:Title></cmd:Project></cmd:SL-TLA></cmd:Components></cmd:CMD></metadata></record>"""
+
 DELETED = """<record><header status="deleted"><identifier>oai:www.mpi.nl:tla_1839_x</identifier><datestamp>2024-01-01T00:00:00Z</datestamp></header></record>"""
 
 
@@ -90,6 +97,14 @@ class Rewrite(unittest.TestCase):
         L.normalise(r)
         self.assertEqual(dc(r, "date"), [])
         self.assertEqual(dc(r, "creator"), [])
+
+    def test_titles_kept_deeper(self):
+        r = element(VALID)
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["Mixed: SL Hearing Parents 4"])  # not the Project's title
+        r = element(SL_TLA)
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["Nedelina_Ivanova_syntax_tasks_2"])  # not the report's
 
     def test_deleted_record_untouched(self):
         r = element(DELETED)

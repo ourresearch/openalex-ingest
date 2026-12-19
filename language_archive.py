@@ -125,6 +125,11 @@ NOT_THE_RECORD = re.compile(r"(?i)actor|contributor|creator|person|participant|s
 
 
 def _deep_title(component):
+    # SL-TLA records are elicitation materials: their own name is ElicitationMaterialName (their Title is the
+    # report they come from)
+    own = next((_text(e) for e in _walk(component, "ElicitationMaterialName") if _text(e)), "") if component is not None else ""
+    if own:
+        return own
     found = {}
     def walk(el):
         for c in el:
