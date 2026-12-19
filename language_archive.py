@@ -40,7 +40,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-6"
+VERSION = "language-archive-dc-7"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -99,34 +99,41 @@ def _within(small, big):
     return bool(a) and any(b[i:i + len(a)] == a for i in range(len(b) - len(a) + 1))
 
 
+# words an anonymised person's name is often made of that name no one ("Mother Family", "Child Speaker"): kept in text
+ROLE_WORDS = set("""mother father parent child children kid baby infant girl boy woman man lady gentleman family sister
+brother sibling son daughter wife husband grandmother grandfather grandma grandpa granny aunt uncle cousin niece nephew
+friend neighbour neighbor teacher pupil student speaker participant informant consultant interviewer interviewee
+researcher subject person adult elder caregiver nanny unknown anonymous anonymised anonymized female male""".split())
+
+
 def _anonymised_words(component):
-    """Words (3+ letters) of the names of the people the record marks Anonymized, Actors and Contributors. A code
-    ("P01") is no one's name; a common word caught here only keeps a Name out of the title, never puts one in."""
+    """Words (3+ letters, not ROLE_WORDS) of the names of the people the record marks Anonymized, Actors and
+    Contributors. A code ("P01") is no one's name."""
     out = set()
     for a in _walk(component, "Actor") + _walk(component, "Contributor"):
         if _text(_kid(a, "Anonymized")).lower() == "true":
             for tag in ("FullName", "Name", "GivenName", "FamilyName"):
-                out.update(w for w in _words(_real(_text(_kid(a, tag)))) if len(w) >= 3 and w.isalpha())
+                out.update(w for w in _words(_real(_text(_kid(a, tag))))
+                           if len(w) >= 3 and w.isalpha() and w not in ROLE_WORDS)
     return out
 
 
 def title_of(component):
     """The one title the record carries (see the module docstring). A session's Name is added to its Title only when it
     says more and never when it would add the name of a person the record marks anonymised (179 sessions: "LDB_Lasso"
-    stays "LDB_Lasso", never "... (<the person's name> - Lasso)"); the archive's own Title is kept as it is. With no Title,
-    the Name (else a title found deeper) is used without the words of such a name (2,570 sessions on the 19 Dec walk)."""
+    stays "LDB_Lasso", never "... (<the person's name> - Lasso)"). Whatever is used, the archive's Title, the Name or a
+    title found deeper, is shown without the words of such a name (review v5: the archive's own Titles name anonymised
+    people too), and the first that leaves a title walden can key is the record's."""
     name, title = (t if _keyable(t) else "" for t in (_real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))))
     anon = _anonymised_words(component)
+    title, name = _redact(title, anon), _redact(name, anon)
+    first = []
     if title and name and _local(component.tag) not in COLLECTION_KINDS:
-        hidden = anon & (set(_words(name)) - set(_words(title)))
-        if _within(title, name) and not _within(name, title) and not hidden:  # the Name holds the Title, and more
-            return name
-        if not _within(name, title) and not hidden:
-            return f"{title} ({name})"
-    if title:
-        return title
-    for text in (name, _deep_title(component)):
-        text = _redact(text, anon)
+        if _within(title, name) and not _within(name, title):  # the Name holds the Title, and more
+            first = [name]
+        elif not _within(name, title):
+            first = [f"{title} ({name})"]
+    for text in first + [title, name, _redact(_deep_title(component), anon)]:
         if _keyable(text):
             return text
     return ""
@@ -136,6 +143,8 @@ def _redact(text, hidden):
     """text without the words in `hidden`, each with the separator after it (before it, at the end):
     "Snowman/Turkish/Ayla/Cycle1" -> "Snowman/Turkish/Cycle1" when Ayla is an anonymised child's name (a made-up name)."""
     parts = re.split(r"([^\W_]+)", text or "")  # separator, word, separator, word, ..., separator
+    if not any(parts[i].lower() in hidden for i in range(1, len(parts), 2)):
+        return text or ""
     out = [parts[0]]
     for i in range(1, len(parts), 2):
         if parts[i].lower() in hidden:
@@ -224,7 +233,7 @@ def _deep_title(component):
             name = _local(c.tag)
             if NOT_THE_RECORD.search(name):
                 continue
-            if name in TITLE_TAGS and name not in found and _real(_text(c)):
+            if name in TITLE_TAGS and name not in found and _real(_text(c)) and _keyable(_text(c)):
                 found[name] = _text(c)
             walk(c)
     if component is not None:
@@ -254,16 +263,17 @@ def normalise(record):
     if handle.startswith("hdl:"):
         handle = "https://hdl.handle.net/" + handle[4:]
     date = DATE.match(_text(_kid(component, "Date")))
+    anon = _anonymised_words(component) if component is not None else set()  # kept out of every text we write
     fields = [
         ("title", [t for t in [title_of(component) if component is not None else ""] if t]),
         ("creator", researchers(component)),
-        ("description", _descriptions(component)),
+        ("description", [_redact(d, anon) for d in _descriptions(component)]),
         ("date", [date.group(1)] if date else []),
         ("type", ["dataset"]),
         ("identifier", [handle] if handle.startswith("http") else []),
         ("language", [l for l in [_language(component)] if l]),
         ("publisher", [PUBLISHER]),
-        ("relation", [f"project: {project(component)}"] if project(component) else []),
+        ("relation", [f"project: {p}" for p in [_redact(project(component), anon)] if p]),
     ]
     for c in list(metadata):
         metadata.remove(c)

@@ -127,8 +127,8 @@ class Rewrite(unittest.TestCase):
         L.normalise(r)
         self.assertEqual(dc(r, "creator"), ["Kurt Kreppner"])  # FullName a placeholder: Name
         self.assertEqual(dc(r, "date"), ["1992-08-25"])
-        # no Title: the Name, without the words of anyone marked anonymised ("Father Family" ...)
-        self.assertEqual(dc(r, "title"), ["MPIB_1992-08-25"])
+        # no Title: the Name; role words of an anonymised name ("Father Family") name no one and stay
+        self.assertEqual(dc(r, "title"), ["MPIB_Family_1992-08-25"])
         self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7"])
         not_cmd = element('''<record><header><identifier>oai:www.mpi.nl:x</identifier></header><metadata><oai_dc:dc xmlns:oai_dc="http://www.openarchives.org/OAI/2.0/oai_dc/"/></metadata></record>''')
         with self.assertRaises(ValueError):
@@ -178,16 +178,42 @@ class Rewrite(unittest.TestCase):
         self.assertRegex(out, r'xmlns:ns1="http://www.openarchives.org/OAI/2.0/oai_dc/"')
 
 
+    def test_title_walden_keys_to_nothing_falls_back(self):
+        """A Title walden's key drops entirely ("A", "In", "...") is no title: the Name is used, else none; a deeper
+        title is found past it."""
+        ns = "http://www.clarin.eu/cmd/"
+
+        def comp(title, name, deep=""):
+            inner = f"<Content><Title>{deep}</Title></Content>" if deep else ""
+            return ET.fromstring(f'<Session xmlns="{ns}"><Name>{name}</Name><Title>{title}</Title>{inner}</Session>')
+        self.assertEqual(L.title_of(comp("A", "kloe_2004_03")), "kloe_2004_03")
+        self.assertEqual(L.title_of(comp("In", "...")), "")
+        self.assertEqual(L.title_of(comp("The Snowman", "x")), "The Snowman (x)")
+
+    def test_anonymised_names_kept_out_of_every_text(self):
+        """The archive's own Title, its descriptions and its project text lose the words of a name the record marks
+        anonymised (made-up names)."""
+        ns = "http://www.clarin.eu/cmd/"
+        rec = ET.fromstring(
+            '<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>oai:www.mpi.nl:x_1</identifier>'
+            '<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata>'
+            f'<CMD xmlns="{ns}"><Header><MdSelfLink>hdl:1839/x-1</MdSelfLink></Header><Components><Session>'
+            '<Name>ivo_dinner</Name><Title>Ivo at dinner</Title>'
+            '<descriptions><Description>Ivo and his sister eat.</Description></descriptions>'
+            '<Project><Title>Ivo family corpus</Title></Project>'
+            '<MDGroup><Actors><Actor><Name>Ivo</Name><Role>Child</Role><Anonymized>true</Anonymized></Actor></Actors></MDGroup>'
+            '</Session></Components></CMD></metadata></record>')
+        self.assertTrue(L.normalise(rec))
+        dc = {}
+        for el in rec.iter():
+            if el.tag.startswith("{http://purl.org/dc/elements/1.1/}"):
+                dc.setdefault(el.tag.rsplit("}", 1)[1], []).append(el.text)
+        text = " ".join(v for vs in dc.values() for v in vs)
+        self.assertNotIn("Ivo", text)
+        self.assertEqual(dc["title"], ["at dinner"])
+        self.assertEqual(dc["relation"], ["project: family corpus"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
-
-def test_title_walden_keys_to_nothing_falls_back():
-    """A Title walden's key drops entirely ("A", "In", "...") is no title: the Name is used, else none."""
-    from xml.etree import ElementTree as ET
-    ns = "http://www.clarin.eu/cmd/"
-    def comp(title, name):
-        return ET.fromstring(f'<Session xmlns="{ns}"><Name>{name}</Name><Title>{title}</Title></Session>')
-    assert L.title_of(comp("A", "kloe_2004_03")) == "kloe_2004_03"
-    assert L.title_of(comp("In", "...")) == ""
-    assert L.title_of(comp("The Snowman", "x")) == "The Snowman (x)"
