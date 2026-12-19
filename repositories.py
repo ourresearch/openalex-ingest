@@ -1285,6 +1285,8 @@ class EndpointHarvester:
                     raise
 
             root = ET.Element('oai_records')
+            if rewrite_cmd:  # which rewrite wrote these records, for a check before they are released (oxjob #3749)
+                root.set('rewrite', language_archive.VERSION)
             unparsed = []
 
             for record in records:

@@ -14,7 +14,7 @@ normalise() replaces the record's CMD with an oai_dc wrapper holding:
   alone, 21,400 with the Name; walden binds and mints new records by title);
 - dc:creator: only the people the record gives the role Researcher (a role list such as "photographer,collector,
   researcher" counts), by full name, each once, never an anonymised one. Nobody else is copied: participants, speakers
-  and their codes are not authors (#3749, RULINGS § 3 "Work types, components") and their names stay out of our files;
+  and their codes are not authors (#3749, RULINGS § 3 "Work types, components");
 - dc:date: the date that opens the record's Date (a range "1992-08-25/1992-08-26" or a time keeps its first day),
   never "Unspecified";
 - dc:description: its descriptions, English first;
@@ -23,6 +23,13 @@ normalise() replaces the record's CMD with an oai_dc wrapper holding:
 - dc:language: the first content language's ISO 639-3 code; dc:publisher: the archive;
 - dc:relation: "project: <the record's Project title>", the project it was made for (evidence for the study cut;
   Repo.py takes no URL from it).
+Anonymised people: a person the record marks <Anonymized>true</Anonymized> (an Actor or Contributor) is named nowhere we
+write. Every text above (the archive's own Title, the Name, descriptions, project text, a title found deeper) loses the
+words of that person's names, compared without accents: words of 3+ letters, two-letter names written as names ("Li",
+"Bo"; not a common function word such as "De"), and a word with digits whose letters are 3+ ("Ayla2", and "Ayla" in
+it). Kept, as the archive's own pseudonyms or no one's name: initials ("J", "JK", "bh"), codes ("P01", "S12"), and words
+of a role such names are made of ("Mother Family", "Child1"). A connective left dangling by a removed name ("by", "and"
+before a bracket or at an end) goes too. People not marked anonymised are named as the archive names them.
 The header (identifier, datestamp, setSpec) is untouched: each record's setSpec names the collection record it sits in,
 which walden turns into its parent link.
 Records in any other CMD shape still lose their CMD (so no CMD namespace reaches the batch file and shifts the oai_dc
@@ -40,7 +47,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-7"
+VERSION = "language-archive-dc-8"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -106,15 +113,37 @@ friend neighbour neighbor teacher pupil student speaker participant informant co
 researcher subject person adult elder caregiver nanny unknown anonymous anonymised anonymized female male""".split())
 
 
+# two-letter words a short name can share with ordinary text ("de", "in"): a name made of one is not hidden by this word
+FUNCTION_WORDS = set("""in at of to on by an as is it or be do go he me my no so up us we if de la le el en et da du di
+un im am zu ja ne na se si te ze op om es ik je nu er oh ok""".split())
+
+
+def _fold(word):
+    return "".join(c for c in unicodedata.normalize("NFD", (word or "").lower()) if unicodedata.category(c) != "Mn")
+
+
+def _hidden_forms(word):
+    """the forms of one word (as written) of an anonymised person's name that are kept out of our text (see the module
+    docstring)"""
+    w = _fold(word)
+    letters = re.sub(r"[0-9]+", "", w)
+    if w in ROLE_WORDS or letters in ROLE_WORDS:
+        return set()
+    if w.isalpha():
+        name_like = len(word) == 2 and word[0].isupper() and word[1].islower()  # "Li", not "JK" or "bh" (initials)
+        return {w} if len(w) >= 3 or (name_like and w not in FUNCTION_WORDS) else set()
+    return {w, letters} if len(letters) >= 3 else set()  # "ayla2" and "ayla"; a code ("p01") is a pseudonym
+
+
 def _anonymised_words(component):
-    """Words (3+ letters, not ROLE_WORDS) of the names of the people the record marks Anonymized, Actors and
-    Contributors. A code ("P01") is no one's name."""
+    """The forms (_hidden_forms, accents folded) of the names of the people the record marks Anonymized, Actors and
+    Contributors."""
     out = set()
     for a in _walk(component, "Actor") + _walk(component, "Contributor"):
         if _text(_kid(a, "Anonymized")).lower() == "true":
             for tag in ("FullName", "Name", "GivenName", "FamilyName"):
-                out.update(w for w in _words(_real(_text(_kid(a, tag))))
-                           if len(w) >= 3 and w.isalpha() and w not in ROLE_WORDS)
+                for w in re.findall(r"[^\W_]+", _real(_text(_kid(a, tag)))):
+                    out |= _hidden_forms(w)
     return out
 
 
@@ -124,35 +153,76 @@ def title_of(component):
     stays "LDB_Lasso", never "... (<the person's name> - Lasso)"). Whatever is used, the archive's Title, the Name or a
     title found deeper, is shown without the words of such a name (review v5: the archive's own Titles name anonymised
     people too), and the first that leaves a title walden can key is the record's."""
-    name, title = (t if _keyable(t) else "" for t in (_real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))))
     anon = _anonymised_words(component)
-    title, name = _redact(title, anon), _redact(name, anon)
+    name, title = (_redact(_real(_text(_kid(component, t))), anon) for t in ("Name", "Title"))
+    name, title = (t if _keyable(t) else "" for t in (name, title))
     first = []
     if title and name and _local(component.tag) not in COLLECTION_KINDS:
         if _within(title, name) and not _within(name, title):  # the Name holds the Title, and more
             first = [name]
         elif not _within(name, title):
             first = [f"{title} ({name})"]
-    for text in first + [title, name, _redact(_deep_title(component), anon)]:
+    for text in first + [title, name, _deep_title(component, anon)]:
         if _keyable(text):
             return text
     return ""
 
 
+def _is_hidden(word, hidden):
+    w = _fold(word)
+    letters = re.sub(r"[0-9]+", "", w)
+    return w in hidden or (letters != w and len(letters) >= 3 and letters in hidden)  # "Ayla1" when Ayla is hidden
+
+
+_DANGLING = "and|und|en|et|y|e|&|with|by|from|of|met|mit|von|van|por|de|par|avec|con"
+
+
+def _tidy_brackets(text):
+    """no empty brackets and no bracket left without its partner ("Story (Ayla)" -> "Story", "Ayla (2001)" -> "2001")"""
+    prev = None
+    while prev != text:
+        prev, text = text, re.sub(r"\(\s*\)|\[\s*\]|\{\s*\}", "", text)
+    pairs, keep, stack = {")": "(", "]": "[", "}": "{"}, [True] * len(text), []
+    for i, c in enumerate(text):
+        if c in "([{":
+            stack.append(i)
+        elif c in pairs:
+            if stack and text[stack[-1]] == pairs[c]:
+                stack.pop()
+            else:
+                keep[i] = False
+    for i in stack:
+        keep[i] = False
+    text = "".join(c for c, k in zip(text, keep) if k)
+    prev = None
+    while prev != text:  # a connective a removed name leaves at an end or against a bracket
+        prev = text
+        text = re.sub(rf"(^|[(\[])\s*(?:{_DANGLING})\s+", r"\1", text, flags=re.I)
+        text = re.sub(rf"\s+(?:{_DANGLING})\s*($|[)\]])", r"\1", text, flags=re.I)
+        text = re.sub(rf"\s+(?:{_DANGLING})\s+(?=[(\[])", " ", text, flags=re.I)
+        text = re.sub(r"\(\s*\)|\[\s*\]", "", text)
+    text = re.sub(r"([(\[{])\s+", r"\1", re.sub(r"\s+([)\]}])", r"\1", text))
+    return re.sub(r"\s{2,}", " ", text).strip(" -/_,;:.")
+
+
 def _redact(text, hidden):
-    """text without the words in `hidden`, each with the separator after it (before it, at the end):
-    "Snowman/Turkish/Ayla/Cycle1" -> "Snowman/Turkish/Cycle1" when Ayla is an anonymised child's name (a made-up name)."""
+    """text without the words in `hidden` (_anonymised_words), each with the separator after it (before it, at the
+    end), brackets left whole: "Snowman/Turkish/Ayla/Cycle1" -> "Snowman/Turkish/Cycle1" when Ayla is an anonymised
+    child's name (a made-up name). Text that holds no such word is returned exactly as it was."""
     parts = re.split(r"([^\W_]+)", text or "")  # separator, word, separator, word, ..., separator
-    if not any(parts[i].lower() in hidden for i in range(1, len(parts), 2)):
+    if not any(_is_hidden(parts[i], hidden) for i in range(1, len(parts), 2)):
         return text or ""
     out = [parts[0]]
     for i in range(1, len(parts), 2):
-        if parts[i].lower() in hidden:
-            if i + 2 >= len(parts) and len(out) > 1:  # the last word: drop the separator before it, brackets kept
+        if _is_hidden(parts[i], hidden):
+            if i + 2 >= len(parts) and len(out) > 1:  # the last word: drop the separator before it
                 out[-1] = re.sub(r"[\s/_,;:.-]+$", "", out[-1])
+            bracket = re.search(r"[(\[{)\]}].*", parts[i + 1] if i + 1 < len(parts) else "")
+            if bracket:  # the separator after it holds a bracket: keep the bracket
+                out.append(" " + bracket.group(0))
             continue
         out += [parts[i], parts[i + 1]]
-    return "".join(out).strip(" -/_,;:.")
+    return _tidy_brackets("".join(out))
 
 
 def _walk(el, name):
@@ -221,10 +291,12 @@ NOT_THE_RECORD = re.compile(r"(?i)actor|contributor|creator|person|participant|s
                             r"elicitation|file")
 
 
-def _deep_title(component):
+def _deep_title(component, anon=frozenset()):
+    """a title found deeper in the record, without anonymised names (see title_of), or ""."""
     # SL-TLA records are elicitation materials: their own name is ElicitationMaterialName (their Title is the
     # report they come from)
-    own = next((_text(e) for e in _walk(component, "ElicitationMaterialName") if _real(_text(e))), "") if component is not None else ""
+    own = next((t for t in (_redact(_text(e), anon) for e in _walk(component, "ElicitationMaterialName")
+                            if _real(_text(e))) if _keyable(t)), "") if component is not None else ""
     if own:
         return own
     found = {}
@@ -233,8 +305,8 @@ def _deep_title(component):
             name = _local(c.tag)
             if NOT_THE_RECORD.search(name):
                 continue
-            if name in TITLE_TAGS and name not in found and _real(_text(c)) and _keyable(_text(c)):
-                found[name] = _text(c)
+            if name in TITLE_TAGS and name not in found and _real(_text(c)) and _keyable(_redact(_text(c), anon)):
+                found[name] = _redact(_text(c), anon)
             walk(c)
     if component is not None:
         walk(component)

@@ -214,6 +214,34 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc["relation"], ["project: family corpus"])
 
 
+    def test_anonymised_name_forms(self):
+        """Short names, names with digits and accents are hidden; role words, function words and codes are not; no
+        bracket is left empty or alone (made-up names)."""
+        hide = set()
+        for w in ("Li", "Ayla2", "Zoë", "Mother", "P01", "De", "JK", "bh"):
+            hide |= L._hidden_forms(w)
+        self.assertEqual(hide, {"li", "ayla2", "ayla", "zoe"})
+        self.assertEqual(L._redact("Ah ts'in by Zoe (Ahts7in_Zoe)", hide), "Ah ts'in (Ahts7in)")
+        self.assertEqual(L._redact("Session 60 (Ayla and II)", hide), "Session 60 (II)")
+        self.assertEqual(L._redact("Li at dinner", hide), "at dinner")
+        self.assertEqual(L._redact("Ayla1 and Zoe play", hide), "play")
+        self.assertEqual(L._redact("Story (Ayla)", hide), "Story")
+        self.assertEqual(L._redact("Ayla (2001)", hide), "(2001)")
+        self.assertEqual(L._redact("P01 with Mother, de Haan", hide), "P01 with Mother, de Haan")
+
+    def test_title_keyable_after_redaction(self):
+        """A Title that is only stopwords once a name is gone is no title; a direct Title that is only such a name does
+        not hide a deeper one (made-up names)."""
+        ns = "http://www.clarin.eu/cmd/"
+        actor = ('<MDGroup><Actors><Actor><Name>Ivo</Name><Role>Child</Role><Anonymized>true</Anonymized></Actor>'
+                 '</Actors></MDGroup>')
+        c = ET.fromstring(f'<Session xmlns="{ns}"><Name>Session 1</Name><Title>The Ivo</Title>{actor}</Session>')
+        self.assertEqual(L.title_of(c), "Session 1")
+        c = ET.fromstring(f'<Session xmlns="{ns}"><Name>Ivo</Name><Title>Ivo</Title>'
+                          f'<Content><Title>Frog story retelling</Title></Content>{actor}</Session>')
+        self.assertEqual(L.title_of(c), "Frog story retelling")
+
+
 if __name__ == "__main__":
     unittest.main()
 
