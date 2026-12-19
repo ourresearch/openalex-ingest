@@ -54,7 +54,7 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc(r, "creator"), ["Kurt Kreppner"])
         self.assertEqual(dc(r, "contributor"), [])
         self.assertNotIn("Child1", ET.tostring(r, encoding="unicode"))
-        self.assertEqual(dc(r, "title"), ["Family, 25aug1992"])  # one: Repo.py keeps the LAST repeated dc:title
+        self.assertEqual(dc(r, "title"), ["Family, 25aug1992 (MPIB_Family_1992-08-25)"])  # one title; a session's Name tells it apart
         self.assertEqual(dc(r, "date"), ["1992-08-25"])
         self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7"])
         self.assertEqual(dc(r, "type"), ["dataset"])
@@ -122,6 +122,15 @@ class Rewrite(unittest.TestCase):
         not_cmd = element('''<record><header><identifier>oai:www.mpi.nl:x</identifier></header><metadata><oai_dc:dc xmlns:oai_dc="http://www.openarchives.org/OAI/2.0/oai_dc/"/></metadata></record>''')
         with self.assertRaises(ValueError):
             L.normalise(not_cmd)
+
+    def test_collection_keeps_its_title(self):
+        """A collection is named by its Title alone; a session's Name is added only when it says something new."""
+        r = element(CORPUS.replace("<Name>Family</Name><Title>Family</Title>", "<Name>FAM_1</Name><Title>Family</Title>"))
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["Family"])
+        r = element(SESSION.replace("<cmd:Name>MPIB_Family_1992-08-25</cmd:Name>", "<cmd:Name>family 25aug1992</cmd:Name>"))
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["Family, 25aug1992"])  # the Name only repeats the Title
 
     def test_deleted_record_untouched(self):
         r = element(DELETED)

@@ -7,8 +7,11 @@ for a session. The CMD record says who is who: an IMDI session (`lat-session`) h
 Participant, Speaker, Consultant ...), a FLAT deposit (`MPI_Bundle`, `MPI_Collection`) has Contributors with Roles.
 
 normalise() replaces the record's CMD with an oai_dc wrapper holding:
-- dc:title: ONE title, the record's Title, else its Name, else one found deeper (Repo.py keeps the LAST of repeated
-  dc:title elements, so a second title would replace the first); placeholders ("Unspecified") never count;
+- dc:title: ONE title (Repo.py keeps the LAST of repeated dc:title elements, so a second would replace the first): the
+  record's Title, else its Name, else one found deeper; placeholders ("Unspecified") never count. A recording or deposit
+  (any kind but a collection) whose Name adds to its Title gets "Title (Name)": sessions share generic Titles (270 are
+  "Recordings of infant interaction"), and only the Name tells them apart (48,790 of 135K parts shared a title on Title
+  alone, 21,400 with the Name; walden binds and mints new records by title);
 - dc:creator: only the people the record gives the role Researcher (a role list such as "photographer,collector,
   researcher" counts), by full name, each once, never an anonymised one. Nobody else is copied: participants, speakers
   and their codes are not authors (#3749, RULINGS § 3 "Work types, components") and their names stay out of our files;
@@ -36,9 +39,12 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-2"
+VERSION = "language-archive-dc-3"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
+# CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
+# session or bundle, named by Title and Name together
+COLLECTION_KINDS = {"lat-corpus", "MPI_Collection", "collection", "DiscAn_TextCorpus", "DiscAn_Project"}
 DATE = re.compile(r"^(\d{4}(?:-\d{2}(?:-\d{2})?)?)(?:$|[/T ]|\s*-\s*\d{4})")  # the date a value opens with
 # placeholders the archive writes where it knows nothing: never a name or a title
 PLACEHOLDER = re.compile(r"(?i)^(unspecified|unknown|anonymi[sz]ed|anonymous|n/?a|none|null|-+|\?+)$")
@@ -66,6 +72,18 @@ def _kids(el, name):
 
 def _real(text):
     return "" if PLACEHOLDER.match(text or "") else text
+
+
+def _key(text):
+    return re.sub(r"[^\w]", "", (text or "").lower())
+
+
+def title_of(component):
+    """The one title the record carries (see the module docstring)."""
+    name, title = _real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))
+    if title and name and _local(component.tag) not in COLLECTION_KINDS and _key(name) not in _key(title):
+        return f"{title} ({name})"
+    return title or name or _deep_title(component)
 
 
 def _walk(el, name):
@@ -175,10 +193,9 @@ def normalise(record):
     handle = _text(_kid(header, "MdSelfLink"))
     if handle.startswith("hdl:"):
         handle = "https://hdl.handle.net/" + handle[4:]
-    name, title = _real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))
     date = DATE.match(_text(_kid(component, "Date")))
     fields = [
-        ("title", [t for t in [title or name or _deep_title(component)] if t]),
+        ("title", [t for t in [title_of(component) if component is not None else ""] if t]),
         ("creator", researchers(component)),
         ("description", _descriptions(component)),
         ("date", [date.group(1)] if date else []),
