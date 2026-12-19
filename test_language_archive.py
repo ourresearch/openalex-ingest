@@ -180,3 +180,14 @@ class Rewrite(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_title_walden_keys_to_nothing_falls_back():
+    """A Title walden's key drops entirely ("A", "In", "...") is no title: the Name is used, else none."""
+    from xml.etree import ElementTree as ET
+    ns = "http://www.clarin.eu/cmd/"
+    def comp(title, name):
+        return ET.fromstring(f'<Session xmlns="{ns}"><Name>{name}</Name><Title>{title}</Title></Session>')
+    assert L.title_of(comp("A", "kloe_2004_03")) == "kloe_2004_03"
+    assert L.title_of(comp("In", "...")) == ""
+    assert L.title_of(comp("The Snowman", "x")) == "The Snowman (x)"

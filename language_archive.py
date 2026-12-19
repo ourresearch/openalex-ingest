@@ -31,6 +31,7 @@ A record whose metadata is not CMD at all (the endpoint registered with another 
 would drop every field, and repo_parsed keeps the first copy of a record forever.
 """
 import re
+import unicodedata
 
 OAI = "{http://www.openarchives.org/OAI/2.0/}"
 OAI_DC = "{http://www.openarchives.org/OAI/2.0/oai_dc/}"
@@ -39,7 +40,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-5"
+VERSION = "language-archive-dc-6"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -71,7 +72,20 @@ def _kids(el, name):
 
 
 def _real(text):
-    return "" if PLACEHOLDER.match(text or "") else text
+    """text, or "" when it is a placeholder or holds no letter or digit ("...")."""
+    return "" if PLACEHOLDER.match(text or "") or not re.search(r"[^\W_]", text or "") else text
+
+
+# walden keys a record on its normalized title (libraries/dlt_utils/openalex/dlt/normalize.py normalize_title: the first
+# 500 characters lowercased, accents and HTML tags dropped, these words removed, letters and digits kept); a title that
+# leaves nothing gets no key and walden drops the record, so it counts as no title here ("A", "In": 2 on the 19 Dec walk).
+_KEY_STOPWORDS = re.compile(r"\b(the|a|an|of|to|in|for|on|by|with|at|from|\n)\b")
+
+
+def _keyable(text):
+    t = "".join(c for c in unicodedata.normalize("NFD", (text or "")[:500].lower()) if unicodedata.category(c) != "Mn")
+    t = _KEY_STOPWORDS.sub("", re.sub(r"<\w+.*?>", "", t))
+    return any(c.isalpha() or c.isdigit() for c in t)
 
 
 def _words(text):
@@ -101,7 +115,7 @@ def title_of(component):
     says more and never when it would add the name of a person the record marks anonymised (179 sessions: "LDB_Lasso"
     stays "LDB_Lasso", never "... (<the person's name> - Lasso)"); the archive's own Title is kept as it is. With no Title,
     the Name (else a title found deeper) is used without the words of such a name (2,570 sessions on the 19 Dec walk)."""
-    name, title = _real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))
+    name, title = (t if _keyable(t) else "" for t in (_real(_text(_kid(component, "Name"))), _real(_text(_kid(component, "Title")))))
     anon = _anonymised_words(component)
     if title and name and _local(component.tag) not in COLLECTION_KINDS:
         hidden = anon & (set(_words(name)) - set(_words(title)))
@@ -111,7 +125,11 @@ def title_of(component):
             return f"{title} ({name})"
     if title:
         return title
-    return _redact(name or _deep_title(component), anon)
+    for text in (name, _deep_title(component)):
+        text = _redact(text, anon)
+        if _keyable(text):
+            return text
+    return ""
 
 
 def _redact(text, hidden):
