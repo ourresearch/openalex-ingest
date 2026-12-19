@@ -359,11 +359,13 @@ class Pacing(unittest.TestCase):
             self.assertEqual(calls[0], ("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"))
             self.assertEqual((len(calls), saved, in_pieces), (3, ["a", "b"], False))
 
-    def test_warsaw_is_walked_by_30_days(self):  # oxjob #1013, 16 Dec 2026
+    def test_warsaw_is_walked_by_3_days(self):  # oxjob #1013, 16 Dec 2026; 30 -> 3 days 19 Dec 2026
         calls, saved, in_pieces = self._walk_pieces("https://repozytorium.uw.edu.pl/server/oai/request", datetime(2026, 9, 1),
                                                     date(2026, 11, 22))
-        self.assertEqual(calls[0], ("2026-09-01T00:00:00Z", "2026-09-30T23:59:59Z"))
-        self.assertEqual((len(calls), saved, in_pieces), (3, ["a", "b"], False))
+        self.assertEqual(calls[:2], [("2026-09-01T00:00:00Z", "2026-09-03T23:59:59Z"),
+                                     ("2026-09-04T00:00:00Z", "2026-09-06T23:59:59Z")])
+        self.assertEqual(calls[-1], ("2026-11-21T00:00:00Z", "2026-11-22T23:59:59Z"))
+        self.assertEqual((len(calls), saved, in_pieces), (28, ["a", "b"], False))
 
     def test_warsaw_gets_a_longer_timeout(self):  # oxjob #1013
         self.assertEqual(R.MySickle("https://repozytorium.uw.edu.pl/server/oai/request").request_args["timeout"], (120, 300))

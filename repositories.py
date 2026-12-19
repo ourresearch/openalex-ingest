@@ -174,8 +174,10 @@ PACED_HOSTS = {
     'dspace.cvut.cz': (1.0, timedelta(days=30)),
     'dspace.onu.edu.ua': (1.0, timedelta(days=30)),
     # University of Warsaw (70,617 records, 707 pages at ~18 s each on 15 Dec): its walk from 2012 passes PIECE_AFTER_SECONDS,
-    # so it goes in 30-day pieces too; windows answer in 0.4-1.4 s since 16 Dec (16 Dec 2026, oxjob #1013).
-    'repozytorium.uw.edu.pl': (1.0, timedelta(days=30)),
+    # so it is walked in pieces; windows answer in 0.4-1.4 s since 16 Dec (16 Dec 2026, oxjob #1013). 3-day pieces, not 30: its
+    # 2024-01-20..02-18 window holds 36,299 records (~363 pages) and runs died after 6-111 requests (17-19 Dec), so the bulk
+    # goes in pieces of 31-151 pages, each kept when it completes (19 Dec 2026, oxjob #1013).
+    'repozytorium.uw.edu.pl': (1.0, timedelta(days=3)),
     # CNR IRIS (463K records) and DIAL Louvain (260K) list records in no date order, so an undated walk wrote a file each time
     # the day changed (CNR: 367,709 files for 393,119 records) and CNR hit the 6 h first-harvest deadline (11 Dec 2026, oxjob
     # #2939). Both answer a dated day, so they are walked by day from a checkpoint: ~1,050 and ~250 pieces, not by hour.
