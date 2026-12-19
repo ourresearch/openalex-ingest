@@ -114,6 +114,31 @@ def _language(component):
     return None
 
 
+# Where a profile keeps no Name or Title directly under its component (the CLARIN NL corpora: VALID, DiscAn, LESLLA,
+# Soundbites, D-LUCEA, IPROSLA; ~12K records), its title is the first of these found deeper, in this order, outside
+# the parts that describe people, projects, publications, languages or licences. D-LUCEA's sessions have only an id
+# ('s124f-3'), which is also the archive's own oai_dc title.
+TITLE_TAGS = ["Title", "ResourceTitle", "TextTitle", "Name", "ResourceName", "ResourceShortName", "id"]
+NOT_THE_RECORD = re.compile(r"(?i)actor|contributor|creator|person|participant|speaker|facilitator|interviewer|"
+                            r"project|publication|language|licen|contact|location|institution|funder|organi[sz]ation|"
+                            r"elicitation|file")
+
+
+def _deep_title(component):
+    found = {}
+    def walk(el):
+        for c in el:
+            name = _local(c.tag)
+            if NOT_THE_RECORD.search(name):
+                continue
+            if name in TITLE_TAGS and name not in found and _text(c):
+                found[name] = _text(c)
+            walk(c)
+    if component is not None:
+        walk(component)
+    return next((found[t] for t in TITLE_TAGS if t in found), "")
+
+
 def project(component):
     """The record's Project: IMDI Project/Title, else Project/Name; FLAT Project/ProjectName."""
     p = _kid(component, "Project")
@@ -133,7 +158,7 @@ def normalise(record):
     name, title = _text(_kid(component, "Name")), _text(_kid(component, "Title"))
     date = _text(_kid(component, "Date"))
     fields = [
-        ("title", [title or name] + ([name] if title and name and name != title else [])),
+        ("title", [title or name or _deep_title(component)] + ([name] if title and name and name != title else [])),
         ("creator", researchers(component)),
         ("description", _descriptions(component)),
         ("date", [date] if DATE.match(date) else []),
