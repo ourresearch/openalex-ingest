@@ -1,0 +1,109 @@
+"""Offline checks of The Language Archive's CMD rewrite (oxjob #3749): python -m unittest -v test_language_archive.
+
+Fixtures are records from https://archive.mpi.nl/oai2 (metadataPrefix=cmd), trimmed; participants renamed."""
+import os
+import re
+import unittest
+import xml.etree.ElementTree as ET
+
+os.environ.setdefault("SOURCES_DATABASE_URL", "postgresql://test:test@127.0.0.1:1/test")
+
+import language_archive as L
+
+OAI = "{http://www.openarchives.org/OAI/2.0/}"
+DC = "{http://purl.org/dc/elements/1.1/}"
+WRAP = '<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/">{}</OAI-PMH>'
+
+SESSION = """<record><header><identifier>oai:www.mpi.nl:tla_1839_00_0000_0000_0014_DDEB_7</identifier><datestamp>2021-12-14T07:14:53Z</datestamp><setSpec>tla_1839_00_0000_0000_0009_8262_2</setSpec></header><metadata><cmd:CMD xmlns:cmd="http://www.clarin.eu/cmd/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" CMDVersion="1.1" xsi:schemaLocation="http://www.clarin.eu/cmd/ http://catalog.clarin.eu/ds/ComponentRegistry/rest/registry/profiles/clarin.eu:cr1:p_1407745712035/xsd"><cmd:Header xmlns:lat="http://lat.mpi.nl/"><cmd:MdCreator>Editor - Profile:local/SESSION.Profile.xml</cmd:MdCreator><cmd:MdCreationDate>2011-03-07</cmd:MdCreationDate><cmd:MdSelfLink lat:flatURI="tla:1839_00_0000_0000_0014_DDEB_7">https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7</cmd:MdSelfLink><cmd:MdProfile>clarin.eu:cr1:p_1407745712035</cmd:MdProfile><cmd:MdCollectionDisplayName>MPI für Bildungsforschung</cmd:MdCollectionDisplayName></cmd:Header><cmd:Components xmlns:lat="http://lat.mpi.nl/"><cmd:lat-session><cmd:Name>MPIB_Family_1992-08-25</cmd:Name><cmd:Title>Family, 25aug1992</cmd:Title><cmd:Date>1992-08-25</cmd:Date><cmd:descriptions><cmd:Description xml:lang="deu">Familie X
+25. August 1992
+Diskussionskarten
+Würfelspiel "Mäxchen"</cmd:Description><cmd:Description xml:lang="eng">family X
+25 august 1992
+stimulus cards
+German children's dice game "Mäxchen"</cmd:Description></cmd:descriptions><cmd:Project><cmd:Name>Transition to Adolescence in the Family (TAF) / Von der Kindheit zur Jugend in der Familie (KJF)</cmd:Name><cmd:Title>Transition to Adolescence in the Family (TAF) / Von der Kindheit zur Jugend in der Familie (KJF)</cmd:Title></cmd:Project><cmd:Actors><cmd:Actor><cmd:Role>Researcher</cmd:Role><cmd:Name>Kurt Kreppner</cmd:Name><cmd:FullName>Kurt Kreppner</cmd:FullName><cmd:Anonymized>false</cmd:Anonymized></cmd:Actor><cmd:Actor><cmd:Role>Participant</cmd:Role><cmd:Name>Child1 Family</cmd:Name><cmd:FullName>Child1 Family</cmd:FullName><cmd:Anonymized>true</cmd:Anonymized></cmd:Actor><cmd:Actor><cmd:Role>Participant</cmd:Role><cmd:Name>Child2 Family</cmd:Name><cmd:FullName>Child2 Family</cmd:FullName><cmd:Anonymized>true</cmd:Anonymized></cmd:Actor><cmd:Actor><cmd:Role>Participant</cmd:Role><cmd:Name>Child3 Family</cmd:Name><cmd:FullName>Child3 Family</cmd:FullName><cmd:Anonymized>true</cmd:Anonymized></cmd:Actor><cmd:Actor><cmd:Role>Participant</cmd:Role><cmd:Name>Father Family</cmd:Name><cmd:FullName>Father Family</cmd:FullName><cmd:Anonymized>true</cmd:Anonymized></cmd:Actor><cmd:Actor><cmd:Role>Participant</cmd:Role><cmd:Name>Mother Family</cmd:Name><cmd:FullName>Mother Family</cmd:FullName><cmd:Anonymized>true</cmd:Anonymized></cmd:Actor></cmd:Actors><cmd:References/></cmd:lat-session></cmd:Components></cmd:CMD></metadata></record>"""
+
+PHOTO_SESSION = """<record><header><identifier>oai:www.mpi.nl:lat_1839_00_0000_0000_000E_F6EC_8</identifier><datestamp>2023-05-08T14:20:29Z</datestamp><setSpec>lat_1839_00_0000_0000_000E_F6D1_4</setSpec></header><metadata><cmd:CMD xmlns:cmd="http://www.clarin.eu/cmd/" xmlns:foxml="info:fedora/fedora-system:def/foxml#" xmlns:xd="http://www.oxygenxml.com/ns/doc/xsl" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsii="http://www.w3.org/2001/XMLSchema-instance" CMDVersion="1.1" xsi:schemaLocation="http://www.clarin.eu/cmd/ http://catalog.clarin.eu/ds/ComponentRegistry/rest/registry/profiles/clarin.eu:cr1:p_1407745712035/xsd"><cmd:Header xmlns:lat="http://lat.mpi.nl/"><cmd:MdCreator>Editor - Profile:local/SESSION.Profile.xml</cmd:MdCreator><cmd:MdCreationDate>2010-01-13</cmd:MdCreationDate><cmd:MdSelfLink lat:flatURI="lat:1839_00_0000_0000_000E_F6EC_8">https://hdl.handle.net/1839/f8894dbc-c2d3-44f3-80df-349afab3e523</cmd:MdSelfLink><cmd:MdProfile>clarin.eu:cr1:p_1407745712035</cmd:MdProfile><cmd:MdCollectionDisplayName>MPI corpora : Language and Cognition : oceania : Papua New Guinea : Yele</cmd:MdCollectionDisplayName></cmd:Header><cmd:Components xmlns:lat="http://lat.mpi.nl/"><cmd:lat-session><cmd:Name>R04Aug27_001_025</cmd:Name><cmd:Title>R04Aug27_001_025</cmd:Title><cmd:Date>2004-08-27</cmd:Date><cmd:descriptions><cmd:Description>Photos made on the 2004 fieldtrip.</cmd:Description></cmd:descriptions><cmd:Project><cmd:Name>Rossel</cmd:Name><cmd:Title>Documentation of Yélî Dnye, language of Rossel Island</cmd:Title><cmd:descriptions><cmd:Description>Ongoing documentation project, 1995 onwards</cmd:Description></cmd:descriptions></cmd:Project><cmd:Actors><cmd:Actor><cmd:Role>Photographer,Collector,Researcher</cmd:Role><cmd:Name>Stephen C. Levinson</cmd:Name><cmd:FullName>Stephen C. Levinson</cmd:FullName><cmd:Anonymized>Unspecified</cmd:Anonymized></cmd:Actor></cmd:Actors><cmd:References/></cmd:lat-session></cmd:Components></cmd:CMD></metadata></record>"""
+
+BUNDLE = """<record><header><identifier>oai:www.mpi.nl:mpi_1839_1bc09b47_849b_48c7_9efd_f507408821f5</identifier><datestamp>2025-06-12T13:02:30Z</datestamp><setSpec>mpi_1839_22fee0c0_62ed_4093_a570_8dde8ba23def</setSpec></header><metadata><cmd:CMD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1" xsi:schemaLocation="http://www.clarin.eu/cmd/ http://catalog.clarin.eu/ds/ComponentRegistry/rest/registry/profiles/clarin.eu:cr1:p_1685529187068/xsd"><cmd:Header xmlns:lat="http://lat.mpi.nl/"><cmd:MdCreator>sarmaz@mpi.nl</cmd:MdCreator><cmd:MdCreationDate>2025-06-12</cmd:MdCreationDate><cmd:MdSelfLink lat:flatURI="mpi:1839_1bc09b47_849b_48c7_9efd_f507408821f5">https://hdl.handle.net/1839/1bc09b47-849b-48c7-9efd-f507408821f5</cmd:MdSelfLink><cmd:MdProfile>clarin.eu:cr1:p_1685529187068</cmd:MdProfile></cmd:Header><cmd:Components xmlns:lat="http://lat.mpi.nl/"><cmd:MPI_Bundle><cmd:Title>Analysis Scripts </cmd:Title><cmd:DataType>Other</cmd:DataType><cmd:ResearchField>Cognitive Science</cmd:ResearchField><cmd:Date>2025-06-12</cmd:Date><cmd:Description><cmd:Description>This folder contains the analysis scripts, used to analyze the data as part of project 1.</cmd:Description></cmd:Description><cmd:Contributor><cmd:Name>Sara Mazzini</cmd:Name><cmd:Role>researcher</cmd:Role><cmd:Role>depositor</cmd:Role></cmd:Contributor><cmd:Project><cmd:ProjectName>Intra and inter-brain synchrony during face-to-face dialogue</cmd:ProjectName><cmd:ProjectDescription>Archive of my dissertation project, consisting in one dual-EEG dataset, which was analysed over two experimental studies. The EEG recordings were acquired as dyads engaged in a referential communication task in a clear and in a noisy dialogue condition.</cmd:ProjectDescription></cmd:Project><cmd:Content_Language><cmd:Name>Dutch</cmd:Name><cmd:Id>ISO639-3:nld</cmd:Id></cmd:Content_Language></cmd:MPI_Bundle></cmd:Components></cmd:CMD></metadata></record>"""
+# A collection node as the IMDI conversion writes it: default namespace, no cmd: prefix (trimmed from
+# tla_1839_00_0000_0000_0009_8262_2, renamed).
+CORPUS = """<record><header><identifier>oai:www.mpi.nl:tla_1839_00_0000_0000_0009_8262_2</identifier><datestamp>2018-04-06T11:01:04Z</datestamp><setSpec>tla_1839_00_0000_0000_0008_E89E_2</setSpec></header><metadata><cmd:CMD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1"><Header xmlns="http://www.clarin.eu/cmd/" xmlns:lat="http://lat.mpi.nl/"><MdCreator>IMDI API</MdCreator><cmd:MdSelfLink lat:flatURI="tla:1839_00_0000_0000_0009_8262_2">https://hdl.handle.net/1839/00-0000-0000-0009-8262-2</cmd:MdSelfLink><MdProfile>clarin.eu:cr1:p_1407745712064</MdProfile></Header><Resources xmlns="http://www.clarin.eu/cmd/"><JournalFileProxyList/></Resources><Components xmlns="http://www.clarin.eu/cmd/"><lat-corpus CollectionLevel="SubCollection"><Name>Family</Name><Title>Family</Title><CorpusLink ref="d1"><Name>MPIB_Family_1991-06-25</Name></CorpusLink><descriptions><Description xml:lang="eng">Sessions of one family</Description></descriptions></lat-corpus></Components></cmd:CMD></metadata></record>"""
+
+DELETED = """<record><header status="deleted"><identifier>oai:www.mpi.nl:tla_1839_x</identifier><datestamp>2024-01-01T00:00:00Z</datestamp></header></record>"""
+
+
+def element(xml):
+    return ET.fromstring(WRAP.format(xml)).find(f"{OAI}record")
+
+
+def dc(record, field):
+    return [e.text for e in record.iter(f"{DC}{field}")]
+
+
+class Rewrite(unittest.TestCase):
+    def test_session_credits_only_the_researcher(self):
+        r = element(SESSION)
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(dc(r, "creator"), ["Kurt Kreppner"])
+        self.assertEqual(dc(r, "contributor"), [])
+        self.assertNotIn("Child1", ET.tostring(r, encoding="unicode"))
+        self.assertEqual(dc(r, "title"), ["Family, 25aug1992", "MPIB_Family_1992-08-25"])
+        self.assertEqual(dc(r, "date"), ["1992-08-25"])
+        self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0014-DDEB-7"])
+        self.assertEqual(dc(r, "type"), ["dataset"])
+        self.assertTrue(dc(r, "description")[0].startswith("family X"))  # English first
+        self.assertEqual(dc(r, "publisher"), [L.PUBLISHER])
+
+    def test_role_list_and_project_description(self):
+        r = element(PHOTO_SESSION)
+        L.normalise(r)
+        self.assertEqual(dc(r, "creator"), ["Stephen C. Levinson"])  # "Photographer,Collector,Researcher"
+        self.assertEqual(dc(r, "description"), ["Photos made on the 2004 fieldtrip."])  # not the project's
+        self.assertEqual(dc(r, "title"), ["R04Aug27_001_025"])  # Name equal to Title: once
+
+    def test_flat_bundle(self):
+        r = element(BUNDLE)
+        L.normalise(r)
+        self.assertEqual(dc(r, "creator"), ["Sara Mazzini"])  # roles researcher + depositor
+        self.assertEqual(dc(r, "title"), ["Analysis Scripts"])
+        self.assertEqual(dc(r, "language"), ["nld"])
+        self.assertEqual(len(dc(r, "description")), 1)
+
+    def test_corpus_node_in_default_namespace(self):
+        r = element(CORPUS)
+        L.normalise(r)
+        self.assertEqual(dc(r, "title"), ["Family"])
+        self.assertEqual(dc(r, "creator"), [])
+        self.assertEqual(dc(r, "date"), [])
+        self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0009-8262-2"])
+        self.assertEqual([s.text for s in r.iter(f"{OAI}setSpec")], ["tla_1839_00_0000_0000_0008_E89E_2"])
+
+    def test_unspecified_date_and_anonymised_researcher(self):
+        xml = SESSION.replace("<cmd:Date>1992-08-25</cmd:Date>", "<cmd:Date>Unspecified</cmd:Date>").replace(
+            "<cmd:Anonymized>false</cmd:Anonymized>", "<cmd:Anonymized>true</cmd:Anonymized>", 1)
+        r = element(xml)
+        L.normalise(r)
+        self.assertEqual(dc(r, "date"), [])
+        self.assertEqual(dc(r, "creator"), [])
+
+    def test_deleted_record_untouched(self):
+        r = element(DELETED)
+        self.assertFalse(L.normalise(r))
+
+    def test_batch_file_reads_as_repo_py_expects(self):
+        """save_batch appends each record to <oai_records> and serialises with ElementTree: the wrapper must come out
+        as ns1:dc (or an alias Repo.py reads) with dc: fields, and no CMD namespace may be left in the file."""
+        root = ET.Element("oai_records")
+        for xml in (SESSION, CORPUS, BUNDLE, DELETED, PHOTO_SESSION):
+            r = element(xml)
+            L.normalise(r)
+            root.append(r)
+        out = ET.tostring(root, encoding="unicode", method="xml")
+        self.assertEqual(out.count("<ns1:dc"), 4)
+        self.assertNotIn("clarin.eu/cmd", out)
+        self.assertEqual(out.count("<dc:creator>"), 3)
+        self.assertRegex(out, r'xmlns:ns1="http://www.openarchives.org/OAI/2.0/oai_dc/"')
+
+
+if __name__ == "__main__":
+    unittest.main()

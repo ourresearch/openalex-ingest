@@ -1,0 +1,147 @@
+"""The Language Archive's CMD records rewritten into the Dublin Core that walden's Repo.py reads (oxjob #3749).
+
+The Language Archive of the Max Planck Institute for Psycholinguistics (https://archive.mpi.nl/oai2, handle prefix 1839)
+serves its records as CMD (CLARIN Component Metadata). Its own oai_dc lists everyone in a recording as dc:contributor
+and nobody as dc:creator: the researcher beside "Child1 Eisendorn" and "Mother Eisendorn", with no roles, and no date
+for a session. The CMD record says who is who: an IMDI session (`lat-session`) has Actors with a Role (Researcher,
+Participant, Speaker, Consultant ...), a FLAT deposit (`MPI_Bundle`, `MPI_Collection`) has Contributors with Roles.
+
+normalise() replaces the record's CMD with an oai_dc wrapper holding:
+- dc:title: the record's Title, else its Name; the Name as a second title when it differs;
+- dc:creator: only the people the record gives the role Researcher (a role list such as "photographer,collector,
+  researcher" counts), by full name, each once, never an anonymised one. Nobody else is copied: participants, speakers
+  and their codes are not authors (#3749, RULINGS § 3 "Work types, components") and their names stay out of our files;
+- dc:date: the record's Date when it is a date (sessions; FLAT deposits), never "Unspecified";
+- dc:description: its descriptions, English first;
+- dc:identifier: its handle (https://hdl.handle.net/1839/...), the landing page every copy of it we hold already uses;
+- dc:type: dataset (a recording session, a collection of them, a deposit bundle);
+- dc:language: the first content language's ISO 639-3 code; dc:publisher: the archive.
+The header (identifier, datestamp, setSpec) is untouched: each record's setSpec names the collection record it sits in,
+which walden turns into its parent link.
+Records in any other shape still lose their CMD (so no CMD namespace reaches the batch file and shifts the oai_dc
+wrapper's prefix) and keep whatever of the above they carry; one with no title is dropped by Repo.py as any other.
+"""
+import re
+
+OAI = "{http://www.openarchives.org/OAI/2.0/}"
+OAI_DC = "{http://www.openarchives.org/OAI/2.0/oai_dc/}"
+DC = "{http://purl.org/dc/elements/1.1/}"
+XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
+
+# Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
+# before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
+VERSION = "language-archive-dc-1"
+
+PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
+DATE = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
+ROLE_SPLIT = re.compile(r"[,;/]")
+
+
+def _local(tag):
+    return tag.rsplit("}", 1)[-1] if isinstance(tag, str) else ""
+
+
+def _text(el):
+    return re.sub(r"\s+", " ", el.text or "").strip() if el is not None else ""
+
+
+def _kid(el, name):
+    for c in (el if el is not None else ()):
+        if _local(c.tag) == name:
+            return c
+    return None
+
+
+def _kids(el, name):
+    return [c for c in (el if el is not None else ()) if _local(c.tag) == name]
+
+
+def _walk(el, name):
+    return [d for d in el.iter() if _local(d.tag) == name] if el is not None else []
+
+
+def is_researcher(person):
+    """A person element (Actor or Contributor) one of whose Role values names the role researcher."""
+    for role in _kids(person, "Role"):
+        if any(part.strip().lower() == "researcher" for part in ROLE_SPLIT.split(_text(role))):
+            return True
+    return False
+
+
+def researchers(component):
+    """Names of the people the record gives the role Researcher, in record order, each once."""
+    out = []
+    for person in _walk(component, "Actor") + _walk(component, "Contributor"):
+        if not is_researcher(person) or _text(_kid(person, "Anonymized")).lower() == "true":
+            continue
+        name = _text(_kid(person, "FullName")) or _text(_kid(person, "Name"))
+        if not name:
+            given, family = _text(_kid(person, "GivenName")), _text(_kid(person, "FamilyName"))
+            name = " ".join(x for x in (given, family) if x)
+        if name and name not in out:
+            out.append(name)
+    return out
+
+
+def _descriptions(component):
+    """The record's own descriptions, English first: IMDI <descriptions><Description>, FLAT <Description><Description>
+    or a plain <Description>, directly under the component. A Project's, an Actor's or a Content's descriptions are not
+    the record's (an IMDI session repeats its project's "Ongoing documentation project, 1995 onwards")."""
+    found = []
+    for c in (component if component is not None else ()):
+        if _local(c.tag) == "descriptions":
+            found += _kids(c, "Description")
+        elif _local(c.tag) == "Description":
+            found += _kids(c, "Description") or [c]
+    seen, english, other = set(), [], []
+    for d in found:
+        t = _text(d)
+        if not t or t in seen:
+            continue
+        seen.add(t)
+        (english if (d.get(XML_LANG) or "").lower() in ("eng", "en") else other).append(t)
+    return english + other
+
+
+def _language(component):
+    for lang in _walk(component, "Content_Language"):
+        code = _text(_kid(lang, "Id"))
+        m = re.match(r"(?i)^ISO639-3:([a-z]{3})$", code)
+        if m:
+            return m.group(1).lower()
+    return None
+
+
+def normalise(record):
+    """Rewrite a Language Archive record (an <oai:record> Element) in place; True when it carried CMD metadata."""
+    metadata = record.find(f"{OAI}metadata")
+    if metadata is None or not len(metadata):
+        return False  # a deleted record: header only
+    cmd = metadata[0]
+    header = _kid(cmd, "Header")
+    components = _kid(cmd, "Components")
+    component = components[0] if components is not None and len(components) else None
+    handle = _text(_kid(header, "MdSelfLink"))
+    name, title = _text(_kid(component, "Name")), _text(_kid(component, "Title"))
+    date = _text(_kid(component, "Date"))
+    fields = [
+        ("title", [title or name] + ([name] if title and name and name != title else [])),
+        ("creator", researchers(component)),
+        ("description", _descriptions(component)),
+        ("date", [date] if DATE.match(date) else []),
+        ("type", ["dataset"]),
+        ("identifier", [handle] if handle.startswith("http") else []),
+        ("language", [l for l in [_language(component)] if l]),
+        ("publisher", [PUBLISHER]),
+    ]
+    for c in list(metadata):
+        metadata.remove(c)
+    wrapper = metadata.makeelement(f"{OAI_DC}dc", {})
+    for field, values in fields:
+        for v in values:
+            if v:
+                el = wrapper.makeelement(f"{DC}{field}", {})
+                el.text = v
+                wrapper.append(el)
+    metadata.append(wrapper)
+    return True
