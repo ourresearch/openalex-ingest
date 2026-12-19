@@ -53,6 +53,8 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc(r, "type"), ["dataset"])
         self.assertTrue(dc(r, "description")[0].startswith("family X"))  # English first
         self.assertEqual(dc(r, "publisher"), [L.PUBLISHER])
+        self.assertEqual(dc(r, "relation"), ["project: Transition to Adolescence in the Family (TAF) / Von der Kindheit "
+                                             "zur Jugend in der Familie (KJF)"])
 
     def test_role_list_and_project_description(self):
         r = element(PHOTO_SESSION)
@@ -60,6 +62,7 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc(r, "creator"), ["Stephen C. Levinson"])  # "Photographer,Collector,Researcher"
         self.assertEqual(dc(r, "description"), ["Photos made on the 2004 fieldtrip."])  # not the project's
         self.assertEqual(dc(r, "title"), ["R04Aug27_001_025"])  # Name equal to Title: once
+        self.assertEqual(dc(r, "relation"), ["project: Documentation of Yélî Dnye, language of Rossel Island"])
 
     def test_flat_bundle(self):
         r = element(BUNDLE)
@@ -68,6 +71,7 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc(r, "title"), ["Analysis Scripts"])
         self.assertEqual(dc(r, "language"), ["nld"])
         self.assertEqual(len(dc(r, "description")), 1)
+        self.assertEqual(dc(r, "relation"), ["project: Intra and inter-brain synchrony during face-to-face dialogue"])
 
     def test_corpus_node_in_default_namespace(self):
         r = element(CORPUS)
@@ -75,6 +79,7 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(dc(r, "title"), ["Family"])
         self.assertEqual(dc(r, "creator"), [])
         self.assertEqual(dc(r, "date"), [])
+        self.assertEqual(dc(r, "relation"), [])
         self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0009-8262-2"])
         self.assertEqual([s.text for s in r.iter(f"{OAI}setSpec")], ["tla_1839_00_0000_0000_0008_E89E_2"])
 

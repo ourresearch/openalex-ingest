@@ -15,7 +15,9 @@ normalise() replaces the record's CMD with an oai_dc wrapper holding:
 - dc:description: its descriptions, English first;
 - dc:identifier: its handle (https://hdl.handle.net/1839/...), the landing page every copy of it we hold already uses;
 - dc:type: dataset (a recording session, a collection of them, a deposit bundle);
-- dc:language: the first content language's ISO 639-3 code; dc:publisher: the archive.
+- dc:language: the first content language's ISO 639-3 code; dc:publisher: the archive;
+- dc:relation: "project: <the record's Project title>", the study it was made for. Walden reads it to find which
+  collection is the study (the largest one whose records all name one project); Repo.py takes no URL from it.
 The header (identifier, datestamp, setSpec) is untouched: each record's setSpec names the collection record it sits in,
 which walden turns into its parent link.
 Records in any other shape still lose their CMD (so no CMD namespace reaches the batch file and shifts the oai_dc
@@ -112,6 +114,12 @@ def _language(component):
     return None
 
 
+def project(component):
+    """The record's Project: IMDI Project/Title, else Project/Name; FLAT Project/ProjectName."""
+    p = _kid(component, "Project")
+    return _text(_kid(p, "Title")) or _text(_kid(p, "Name")) or _text(_kid(p, "ProjectName"))
+
+
 def normalise(record):
     """Rewrite a Language Archive record (an <oai:record> Element) in place; True when it carried CMD metadata."""
     metadata = record.find(f"{OAI}metadata")
@@ -133,6 +141,7 @@ def normalise(record):
         ("identifier", [handle] if handle.startswith("http") else []),
         ("language", [l for l in [_language(component)] if l]),
         ("publisher", [PUBLISHER]),
+        ("relation", [f"project: {project(component)}"] if project(component) else []),
     ]
     for c in list(metadata):
         metadata.remove(c)
