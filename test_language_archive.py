@@ -430,7 +430,10 @@ class Rewrite(unittest.TestCase):
         # dc-24 (review v22): both sides dressed differently, a title on one and a degree on the other
         for anon_, res_ in (("Ayla Quillon", "Dr Ayla Quillon"), ("Ayla Quillon", "Quillon, Ayla, PhD"),
                             ("Dr Ayla Quillon", "Ayla Quillon"), ("Dr Ayla Quillon", "Ayla Quillon, PhD"),
-                            ("Prof. Ayla Quillon", "Quillon, Ayla, MA")):
+                            ("Prof. Ayla Quillon", "Quillon, Ayla, MA"),
+                            # dc-25 (review v23): dotted degrees, as one word or two
+                            ("Dr. Ayla Quillon", "Ayla Quillon, Ph.D."), ("Ayla Quillon", "Quillon, Ayla, M.A."),
+                            ("Ayla Quillon Ph. D.", "Dr Ayla Quillon"), ("Ayla Quillon Ph. D.", "Quillon, Ayla, M.A.")):
             r = rec(f"<Actor><Name>{anon_}</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
                     f"<Actor><FullName>{res_}</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>"
                     "<Actor><FullName>Bo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
@@ -529,6 +532,27 @@ class Rewrite(unittest.TestCase):
             comp = ET.fromstring(f'<Session xmlns="{ns}"><MDGroup><Actors><Actor><Name>{name}</Name>'
                                  '<Role>Child</Role><Anonymized>true</Anonymized></Actor></Actors></MDGroup></Session>')
             self.assertEqual(L._redact(f"Snowman/{text}/Cycle1", L._anonymised_words(comp)), "Snowman/Cycle1")
+
+    def test_anonymised_names_in_scripts_written_without_spaces(self):
+        """dc-25 (review v23, GPT): a name in Han, Hangul or Thai script runs into the words around it; a text that
+        holds it is dropped, a two-character name counts, and the record still gets a title (made-up names)"""
+        ns = "http://www.clarin.eu/cmd/"
+        for name, text in (("岚波", "岚波的录音"), ("김민", "김민의 녹음"), ("อัยลา", "เสียงของอัยลา")):
+            comp = ET.fromstring(f'<Session xmlns="{ns}"><Name>{text}</Name><Title>{text} 2019</Title><MDGroup><Actors>'
+                                 f'<Actor><Name>{name}</Name><Role>Child</Role><Anonymized>true</Anonymized></Actor>'
+                                 '</Actors></MDGroup></Session>')
+            hide = L._anonymised_words(comp)
+            self.assertTrue(hide, name)
+            self.assertEqual(L._redact(f"{text} 2019", hide), "", name)
+            self.assertNotIn(name, L.title_of(comp))
+            self.assertEqual(L._redact("Frog story 2019", hide), "Frog story 2019")
+        r = element(SESSION.replace("<cmd:Title>Family, 25aug1992</cmd:Title>", "<cmd:Title>岚波的录音</cmd:Title>")
+                    .replace("<cmd:Name>Child1 Family</cmd:Name><cmd:FullName>Child1 Family</cmd:FullName>",
+                             "<cmd:Name>岚波</cmd:Name><cmd:FullName>岚波</cmd:FullName>"))
+        self.assertTrue(L.normalise(r))
+        self.assertFalse(any("岚波" in ET.tostring(e, encoding="unicode") for e in r.iter()))
+        # one character alone is too common to be a name: "岚" hides nothing
+        self.assertEqual(L._hidden_forms("岚"), set())
 
     def test_title_keyable_after_redaction(self):
         """A Title that is only stopwords once a name is gone is no title; a direct Title that is only such a name does

@@ -56,7 +56,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-24"
+VERSION = "language-archive-dc-25"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -161,6 +161,22 @@ def _fold_all(text):
     return "".join(c for c in _fold(text) if not unicodedata.category(c).startswith("M") and unicodedata.category(c) != "Cf")
 
 
+# dc-25 (review v23, GPT): scripts written without spaces between words (Han, kana, Hangul and its jamo, Thai, Lao,
+# Khmer, Myanmar, Tibetan, Javanese, Balinese): a name there runs into the words around it, so it is looked for inside
+# the text, not as a word (_holds), and a text that holds one is dropped (_redact). The 19 Dec walk has no such name
+_UNSEGMENTED = re.compile("[\u0e00-\u0eff\u0f00-\u0fff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u1b00-\u1b7f"
+                          "\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\ua980-\ua9df"
+                          "\uac00-\ud7ff\uf900-\ufaff\U00020000-\U0003134f]")
+
+
+def _unsegmented(form):
+    """a folded word written wholly in such a script, of two characters or more as written (a Hangul syllable folds to
+    its jamo, so the count is of the composed form)"""
+    letters = re.sub(r"\d+", "", form or "")
+    return (len(unicodedata.normalize("NFC", letters)) >= 2
+            and all(_UNSEGMENTED.match(c) or unicodedata.category(c).startswith("M") for c in letters))
+
+
 def _hidden_forms(word):
     """the forms of one word (as written) of an anonymised person's name that are kept out of our text (see the module
     docstring)"""
@@ -168,6 +184,8 @@ def _hidden_forms(word):
     letters = re.sub(r"\d+", "", w)  # review v12: digits of every script ("राम१" is "राम")
     if w in ROLE_WORDS or letters in ROLE_WORDS:
         return set()
+    if _unsegmented(w):  # dc-25: a two-character name in such a script is a whole name ("岚波")
+        return {w, letters} - {""}
     if w.isalpha():
         name_like = len(word) == 2 and word[0].isupper() and word[1].islower()  # "Li", not "JK" or "bh" (initials)
         return {w} if len(w) >= 3 or (name_like and w not in FUNCTION_WORDS) else set()
@@ -317,7 +335,8 @@ def _holds(text, hidden):
         letters = re.sub(r"\d+", "", w)
         if w in flat or (letters != w and len(letters) >= 3 and letters in flat):
             return True
-    return False
+    folded = _fold_all(text or "")  # dc-25: a name in a script written without spaces, inside the text
+    return any(h in folded for h in flat if _unsegmented(h))
 
 
 def _redact(text, hidden):
@@ -420,13 +439,26 @@ _TITLES = {"dr", "prof", "professor", "mr", "mrs", "ms", "miss", "mx", "drs", "d
 _DEGREES = {"phd", "dphil", "mphil", "msc", "ma", "ba", "bsc", "md", "jr", "sr"}
 
 
+# dc-25 (review v23, Gemini): a dotted degree too, as one word ("Ph.D.", "M.A.") or two ("Ph. D.")
+_DEGREE_PAIRS = {("ph", "d"), ("d", "phil"), ("m", "phil"), ("m", "sc"), ("b", "sc"), ("m", "a"), ("b", "a"), ("m", "d")}
+
+
 def _bare_key(text):
-    """the name key (_name_key) of a name with its leading titles and trailing degrees dropped; None below two words"""
-    words = re.findall(r"[^\W_]+", _fold_all(text or ""))
-    while words and words[0] in _TITLES:
-        words = words[1:]
-    while words and words[-1] in _DEGREES:
-        words = words[:-1]
+    """the name key (_name_key) of a name with its leading titles and trailing degrees dropped; None below two words.
+    The name is read as space- or comma-separated pieces, each compared without its dots ("Dr.", "Ph.D."), and the
+    pieces kept are split into words as _name_key splits them ("A.B. Quillon" keeps "a", "b")"""
+    pieces = [t for t in re.split(r"[\s,;]+", _fold_all(text or "")) if t]
+    bare = [re.sub(r"[\W_]", "", t) for t in pieces]
+    while pieces and bare[0] in _TITLES:
+        pieces, bare = pieces[1:], bare[1:]
+    while pieces:
+        if bare[-1] in _DEGREES:
+            pieces, bare = pieces[:-1], bare[:-1]
+        elif len(bare) >= 2 and (bare[-2], bare[-1]) in _DEGREE_PAIRS:
+            pieces, bare = pieces[:-2], bare[:-2]
+        else:
+            break
+    words = [w for t in pieces for w in re.findall(r"[^\W_]+", t)]
     return tuple(sorted(words)) if len(words) >= 2 else None
 
 
