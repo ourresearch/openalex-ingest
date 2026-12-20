@@ -56,7 +56,11 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-25"
+VERSION = "language-archive-dc-26"
+# dc-26 (review v25): written into dc:relation of every record that marks anyone anonymised. The nightly
+# (CreateWorksBaseBylines) never fills a study's byline from the records below it when the study's own record carries
+# it, so no name a study hides can reach its byline from one of its sessions. It carries the fact only, never a name.
+ANONYMISED_MARK = "participants: anonymised"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -608,6 +612,10 @@ def normalise(record):
     # review v12: the last word, fail-closed: a text any displayed form of which still holds a hidden name is not written
     fields = [(f, [v for v in vals if not (f in ("title", "description", "relation") and v
                                            and any(_holds(x, anon) for x in _shown(v)))]) for f, vals in fields]
+    # dc-26: the fact that the record hides someone, after the check above (a constant, which no hidden name can be part
+    # of the meaning of: it is written even when a hidden name is "Participants")
+    if anon or any(_is_anonymised(a) for a in _walk(metadata, "Actor") + _walk(metadata, "Contributor")):
+        fields = [(f, vals + [ANONYMISED_MARK]) if f == "relation" else (f, vals) for f, vals in fields]
     # reviews v15, v16 (GPT): every record left with no title it can show still gets one, so a later copy always
     # replaces the earlier one (walden drops an untitled record, which would leave the earlier copy, name and all, in
     # place), whatever the archive did to the name: marked it anonymised, replaced it with a pseudonym, or removed it.

@@ -61,7 +61,7 @@ class Rewrite(unittest.TestCase):
         self.assertTrue(dc(r, "description")[0].startswith("family X"))  # English first
         self.assertEqual(dc(r, "publisher"), [L.PUBLISHER])
         self.assertEqual(dc(r, "relation"), ["project: Transition to Adolescence in the Family (TAF) / Von der Kindheit "
-                                             "zur Jugend in der Familie (KJF)"])
+                                             "zur Jugend in der Familie (KJF)", L.ANONYMISED_MARK])  # dc-26
 
     def test_role_list_and_project_description(self):
         r = element(PHOTO_SESSION)
@@ -211,7 +211,7 @@ class Rewrite(unittest.TestCase):
         text = " ".join(v for vs in dc.values() for v in vs)
         self.assertNotIn("Ivo", text)
         self.assertEqual(dc["title"], ["at dinner"])
-        self.assertEqual(dc["relation"], ["project: family corpus"])
+        self.assertEqual(dc["relation"], ["project: family corpus", L.ANONYMISED_MARK])  # dc-26: the fact, no name
 
 
     def test_anonymised_name_forms(self):
@@ -553,6 +553,25 @@ class Rewrite(unittest.TestCase):
         self.assertFalse(any("岚波" in ET.tostring(e, encoding="unicode") for e in r.iter()))
         # one character alone is too common to be a name: "岚" hides nothing
         self.assertEqual(L._hidden_forms("岚"), set())
+
+    def test_a_record_that_hides_someone_says_so(self):
+        """dc-26 (review v25): a record marking anyone anonymised carries ANONYMISED_MARK in dc:relation, the fact and
+        no name, even when the hidden name is a word of the mark; a record hiding no one does not (made-up names)"""
+        r = element(PHOTO_SESSION)  # Anonymized "Unspecified": hides no one
+        L.normalise(r)
+        self.assertNotIn(L.ANONYMISED_MARK, dc(r, "relation"))
+        for name in ("Ayla Quillon", "Participants", "Anonymised"):
+            r = element(SESSION.replace("<cmd:Name>Child1 Family</cmd:Name><cmd:FullName>Child1 Family</cmd:FullName>",
+                                        f"<cmd:Name>{name}</cmd:Name><cmd:FullName>{name}</cmd:FullName>"))
+            L.normalise(r)
+            self.assertEqual(dc(r, "relation")[-1], L.ANONYMISED_MARK, name)
+            self.assertEqual(dc(r, "relation").count(L.ANONYMISED_MARK), 1, name)
+        # an anonymised person with no name at all still makes the record one that hides someone
+        r = element(PHOTO_SESSION.replace("<cmd:Anonymized>Unspecified</cmd:Anonymized></cmd:Actor>",
+                                          "<cmd:Anonymized>Unspecified</cmd:Anonymized></cmd:Actor><cmd:Actor><cmd:Role>"
+                                          "Participant</cmd:Role><cmd:Anonymized>true</cmd:Anonymized></cmd:Actor>"))
+        L.normalise(r)
+        self.assertEqual(dc(r, "relation")[-1], L.ANONYMISED_MARK)
 
     def test_title_keyable_after_redaction(self):
         """A Title that is only stopwords once a name is gone is no title; a direct Title that is only such a name does
