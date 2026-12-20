@@ -341,8 +341,43 @@ class Rewrite(unittest.TestCase):
             self.assertTrue(L.normalise(r))
         self.assertEqual(titles(first), ["Ayla Quillon"])
         self.assertEqual(titles(second), ["Untitled session"])
-        self.assertEqual(titles(blank), [])
+        self.assertEqual(titles(blank), ["Untitled session"])  # review v16: every record keeps a title
         self.assertNotIn("Ayla", ET.tostring(second, encoding="unicode"))
+
+    def test_a_later_copy_that_drops_or_pseudonymises_the_name_still_replaces_the_first(self):
+        """Review v16: the archive replaces the name with a pseudonym, or removes the person, and empties the title: the
+        second copy is still titled, so it replaces the first; a fallback that would show a hidden name is not used."""
+        ns = "http://www.clarin.eu/cmd/"
+        def rec(title, actor):
+            return ET.fromstring(
+                '<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>oai:www.mpi.nl:x_8</identifier>'
+                f'<datestamp>2024-01-02T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-7</MdSelfLink></Header><Components><Session><Name>...</Name>'
+                f'<Title>{title}</Title><MDGroup><Actors>{actor}</Actors></MDGroup></Session></Components></CMD>'
+                '</metadata></record>')
+        def titles(r):
+            return [el.text for el in r.iter() if el.tag == "{http://purl.org/dc/elements/1.1/}title"]
+        for actor in ("<Actor><Name>Child1 Family</Name><Anonymized>true</Anonymized></Actor>",
+                      "<Actor><Name>P01</Name><Anonymized>true</Anonymized></Actor>", ""):
+            r = rec("", actor)
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(titles(r), ["Untitled session"], actor)
+        r = rec("", "<Actor><Name>Session</Name><Anonymized>true</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(titles(r), ["Untitled record"])
+
+    def test_a_name_split_inside_a_nested_name_element(self):
+        """Review v16: <Name><GivenName>A<em>y</em>la</GivenName><FamilyName>Quillon</FamilyName></Name> hides "Ayla"."""
+        ns = "http://www.clarin.eu/cmd/"
+        r = ET.fromstring(
+            '<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>oai:www.mpi.nl:x_9</identifier>'
+            f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+            '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-7</MdSelfLink></Header><Components><Session><Name>s_1</Name>'
+            '<Title>Session Ayla</Title><MDGroup><Actors><Actor><Role>Participant</Role><Name><GivenName>A<em>y</em>la'
+            '</GivenName><FamilyName>Quillon</FamilyName></Name><Anonymized>true</Anonymized></Actor></Actors></MDGroup>'
+            '</Session></Components></CMD></metadata></record>')
+        self.assertTrue(L.normalise(r))
+        self.assertNotIn("Ayla", ET.tostring(r, encoding="unicode"))
 
     def test_anonymised_names_split_by_elements_or_written_in_symbols(self):
         """Review v15: a name an element splits inside a word (A<em>y</em>la) is the word XML gives, and a name written
