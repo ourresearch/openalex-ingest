@@ -14,7 +14,8 @@ normalise() replaces the record's CMD with an oai_dc wrapper holding:
   alone, 21,400 with the Name; walden binds and mints new records by title);
 - dc:creator: only the people the record gives the role Researcher (a role list such as "photographer,collector,
   researcher" counts), by full name, each once, never an anonymised one. Nobody else is copied: participants, speakers
-  and their codes are not authors (#3749, RULINGS § 3 "Work types, components");
+  and their codes are not authors (#3749, RULINGS § 3 "Work types, components"); nor a Researcher whose name the record
+  also gives a person it marks anonymised (review v18);
 - dc:date: the date that opens the record's Date (a range "1992-08-25/1992-08-26" or a time keeps its first day),
   never "Unspecified";
 - dc:description: its descriptions, English first;
@@ -55,7 +56,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-19"
+VERSION = "language-archive-dc-20"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -364,8 +365,21 @@ def is_researcher(person):
     return False
 
 
-def researchers(component):
-    """Names of the people the record gives the role Researcher, in record order, each once."""
+def _name_key(text):
+    """a name's folded words in order of their letters ("Quillon, Ayla" and "Ayla Quillon" are one key)"""
+    return tuple(sorted(re.findall(r"[^\W_]+", _fold_all(text or ""))))
+
+
+def _anonymised_names(metadata):
+    """review v18 (GPT): the name keys (_name_key) of every name of every person the record marks anonymised"""
+    return {k for a in _walk(metadata, "Actor") + _walk(metadata, "Contributor") if _is_anonymised(a)
+            for t in _person_names(a) for k in [_name_key(t)] if k}
+
+
+def researchers(component, anon_names=frozenset()):
+    """Names of the people the record gives the role Researcher, in record order, each once. Review v18 (GPT): never a
+    name the same record gives a person it marks anonymised (a researcher also listed, anonymised, as a speaker: 4
+    records of the walk), in any order of its words."""
     out = []
     for person in _walk(component, "Actor") + _walk(component, "Contributor"):
         if not is_researcher(person) or _is_anonymised(person):
@@ -374,7 +388,7 @@ def researchers(component):
         if not name:
             given, family = _real(_text(_kid(person, "GivenName"))), _real(_text(_kid(person, "FamilyName")))
             name = " ".join(x for x in (given, family) if x)
-        if name and name not in out:
+        if name and name not in out and _name_key(name) not in anon_names:
             out.append(name)
     return out
 
@@ -467,7 +481,7 @@ def normalise(record):
     date = DATE.match(_text(_kid(component, "Date")))
     fields = [  # anon: kept out of every text we write
         ("title", [t for t in [title_of(component, anon) if component is not None else ""] if t]),
-        ("creator", researchers(component)),
+        ("creator", researchers(component, _anonymised_names(metadata))),
         ("description", [_redact(d, anon) for d in _descriptions(component)]),
         ("date", [date.group(1)] if date else []),
         ("type", ["dataset"]),

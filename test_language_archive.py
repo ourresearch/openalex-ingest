@@ -375,6 +375,29 @@ class Rewrite(unittest.TestCase):
         L.normalise(r2)
         self.assertEqual(titles(r2), [t])  # the same record id always gets the same label
 
+    def test_no_credit_for_a_name_the_record_also_marks_anonymised(self):
+        """Review v18: the same person listed as an anonymised speaker and as a Researcher is not credited, whatever the
+        order of the name's words; a Researcher who only shares a surname still is (made-up names)."""
+        ns = "http://www.clarin.eu/cmd/"
+        def rec(people):
+            return ET.fromstring(
+                '<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>oai:www.mpi.nl:x_10</identifier>'
+                f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-8</MdSelfLink></Header><Components><Session><Name>s1</Name>'
+                f'<Title>Family talk</Title><MDGroup><Actors>{people}</Actors></MDGroup></Session></Components></CMD>'
+                '</metadata></record>')
+        def creators(r):
+            return [el.text for el in r.iter() if el.tag == "{http://purl.org/dc/elements/1.1/}creator"]
+        anon = "<Actor><Name>Ayla Quillon</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+        for credited in ("Ayla Quillon", "Quillon, Ayla", "AYLA QUILLON"):
+            r = rec(anon + f"<Actor><Name>{credited}</Name><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(creators(r), [], credited)
+            self.assertNotIn("Ayla", ET.tostring(r, encoding="unicode"))
+        r = rec(anon + "<Actor><Name>Bo Quillon</Name><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["Bo Quillon"])
+
     def test_a_name_split_inside_a_nested_name_element(self):
         """Review v16: <Name><GivenName>A<em>y</em>la</GivenName><FamilyName>Quillon</FamilyName></Name> hides "Ayla"."""
         ns = "http://www.clarin.eu/cmd/"
