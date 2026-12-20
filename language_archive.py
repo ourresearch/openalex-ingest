@@ -48,7 +48,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-14"
+VERSION = "language-archive-dc-15"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -199,6 +199,28 @@ def _is_anonymised(person):
     return any(_text(f).lower() == "true" for f in _kids(person, "Anonymized"))
 
 
+# review v14: a landing URL is written only when it is an opaque handle, hex groups under a numeric prefix, so no URL
+# can carry a name. Walk of 19 Dec: 137,065 under 1839, 44 under 12345 (UUIDs; those do not resolve, as before)
+OPAQUE_HANDLE = re.compile(r"https://hdl\.handle\.net/[0-9]+/[0-9A-Fa-f]+(?:-[0-9A-Fa-f]+)+")
+
+
+def _person_names(person):
+    """review v14: the text of every name element anywhere under the person, each read whole (a name element holding
+    elements, as <Name><GivenName>, counts with all its text), except under a language element: an actor's languages
+    carry the names of languages. 19 Dec walk: the names under anonymised people are direct (187,713), under Contact
+    (4,427) or a language's (114,282); none holds elements."""
+    out, todo = [], [(c, False) for c in person]
+    while todo:
+        el, lang = todo.pop()
+        tag = el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
+        lang = lang or "language" in tag.lower()
+        if tag in ("FullName", "Name", "GivenName", "FamilyName") and not lang:
+            out.append(re.sub(r"\s+", " ", " ".join(el.itertext())).strip())
+        else:
+            todo.extend((c, lang) for c in el)
+    return out
+
+
 def _anonymised_words(component):
     """The forms (_hidden_forms, accents folded) of the names of the people the record marks Anonymized, Actors and
     Contributors, as written and as displayed (_shown). Review v12: every such person under the element given (normalise
@@ -206,10 +228,9 @@ def _anonymised_words(component):
     out = set()
     for a in _walk(component, "Actor") + _walk(component, "Contributor"):
         if _is_anonymised(a):
-            for tag in ("FullName", "Name", "GivenName", "FamilyName"):
-                for form in (f for n in _kids(a, tag) for f in _shown(_real(_text(n)))):
-                    for w in WORD.findall(unicodedata.normalize("NFC", form)):
-                        out |= _hidden_forms(w)
+            for form in (f for t in _person_names(a) for f in _shown(_real(t))):
+                for w in WORD.findall(unicodedata.normalize("NFC", form)):
+                    out |= _hidden_forms(w)
     return out
 
 
@@ -436,7 +457,7 @@ def normalise(record):
         ("description", [_redact(d, anon) for d in _descriptions(component)]),
         ("date", [date.group(1)] if date else []),
         ("type", ["dataset"]),
-        ("identifier", [handle] if handle.startswith("http") else []),
+        ("identifier", [handle] if OPAQUE_HANDLE.fullmatch(handle) else []),  # review v14: an opaque handle only
         ("language", [l for l in [_language(component)] if l]),
         ("publisher", [PUBLISHER]),
         ("relation", [f"project: {p}" for p in [_redact(project(component), anon)] if p]),

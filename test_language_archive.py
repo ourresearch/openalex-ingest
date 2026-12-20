@@ -294,6 +294,34 @@ class Rewrite(unittest.TestCase):
         finally:
             L._redact = real
 
+    def test_anonymised_names_nested_contact_languages_and_handles(self):
+        """Review v14: an anonymised person's names count wherever they sit under the person (a name holding elements,
+        a Contact's name), but the names of their languages do not; a handle that is not an opaque archive handle is not
+        written (made-up names)."""
+        ns = "http://www.clarin.eu/cmd/"
+        def rec(actor, title="Ayla and Bo at Dutch class", link="hdl:1839/00-0000-0000-0001-2345-6"):
+            return ET.fromstring(
+                '<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>oai:www.mpi.nl:x_5</identifier>'
+                f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                f'<MdSelfLink>{link}</MdSelfLink></Header><Components><Session><Name>s_1</Name><Title>{title}</Title>'
+                f'<MDGroup><Actors><Actor>{actor}<Anonymized>true</Anonymized></Actor></Actors></MDGroup></Session>'
+                '</Components></CMD></metadata></record>')
+        def dc(r, field):
+            return [el.text for el in r.iter() if el.tag == "{http://purl.org/dc/elements/1.1/}" + field]
+        r = rec("<Name><GivenName>Ayla</GivenName></Name>")
+        self.assertTrue(L.normalise(r))
+        self.assertNotIn("Ayla", " ".join(dc(r, "title")))
+        r = rec("<Contact><Name>Bo Tester</Name></Contact>")
+        self.assertTrue(L.normalise(r))
+        self.assertNotIn("Bo", (" ".join(dc(r, "title"))).split())
+        r = rec("<Name>Sofia</Name><Actor_Languages><Actor_Language><Name>Dutch</Name></Actor_Language></Actor_Languages>")
+        self.assertTrue(L.normalise(r))
+        self.assertIn("Dutch", " ".join(dc(r, "title")))  # a language's name is not the person's
+        self.assertEqual(dc(r, "identifier"), ["https://hdl.handle.net/1839/00-0000-0000-0001-2345-6"])
+        r = rec("<Name>Sofia</Name>", link="hdl:1839/Ayla-123")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(dc(r, "identifier"), [])  # not an opaque handle: no URL written
+
     def test_anonymised_names_invisible_and_compatibility_characters(self):
         """Review v13: a name split by an invisible character, or written in mathematical, circled, superscript-digit
         or enclosing-mark forms, is hidden; a person with any Anonymized flag true is never credited, and a person in a
