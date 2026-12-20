@@ -56,7 +56,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-22"
+VERSION = "language-archive-dc-23"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -414,6 +414,32 @@ def _anonymised_names(metadata):
             for t in _whole_names(a) for f in _shown(t) for k in [_name_key(f)] if k}
 
 
+def _held_in(big, small):
+    """review v21 (GPT): every word of `small` (two words or more) is among `big`'s, as often: "Ayla Quillon" is within
+    "Dr Ayla Quillon", and the other way round; one word alone ("Quillon", a kinship name) never is"""
+    if len(small) < 2:
+        return False
+    have = {}
+    for w in big:
+        have[w] = have.get(w, 0) + 1
+    for w in small:
+        if not have.get(w):
+            return False
+        have[w] -= 1
+    return True
+
+
+def _withheld(names, anon_names):
+    """True when any of a person's names, as written or displayed, is an anonymised person's name, holds one whole
+    (a title or suffix around it), or is held whole within one"""
+    for c in names:
+        for f in _shown(c):
+            k = _name_key(f)
+            if k and (k in anon_names or any(_held_in(k, x) or _held_in(x, k) for x in anon_names)):
+                return True
+    return False
+
+
 def researchers(component, anon_names=frozenset()):
     """Names of the people the record gives the role Researcher, in record order, each once. Review v18 (GPT): never a
     name the same record gives a person it marks anonymised (a researcher also listed, anonymised, as a speaker: 4
@@ -427,9 +453,9 @@ def researchers(component, anon_names=frozenset()):
             given, family = _real(_text(_kid(person, "GivenName"))), _real(_text(_kid(person, "FamilyName")))
             name = " ".join(x for x in (given, family) if x)
         # review v20 (GPT): no credit when ANY full name the record gives this Researcher (not only the one shown) is,
-        # as written or displayed, a name of a person it marks anonymised
-        if name and name not in out and not any(_name_key(f) in anon_names for c in [name, *_credit_names(person)]
-                                                for f in _shown(c)):
+        # as written or displayed, a name of a person it marks anonymised; review v21 (GPT): or holds one whole ("Dr
+        # Ayla Quillon" and an anonymised "Ayla Quillon"), or is held whole in one
+        if name and name not in out and not _withheld([name, *_credit_names(person)], anon_names):
             out.append(name)
     return out
 

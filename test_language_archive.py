@@ -425,6 +425,19 @@ class Rewrite(unittest.TestCase):
                 "<Anonymized>false</Anonymized></Actor>")
         self.assertTrue(L.normalise(r))
         self.assertEqual(creators(r), ["Bo Quillon"])
+        # review v21 (GPT): the Researcher's only name holds the anonymised name whole with a title, or the anonymised
+        # name holds the Researcher's whole: no credit either way; a one-word name (a kinship name) is never "held"
+        for anon_, res_ in (("Ayla Quillon", "Dr Ayla Quillon"), ("Ayla Quillon", "Quillon, Ayla, PhD"),
+                            ("Dr Ayla Quillon", "Ayla Quillon")):
+            r = rec(f"<Actor><Name>{anon_}</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                    f"<Actor><FullName>{res_}</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>"
+                    "<Actor><FullName>Bo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(creators(r), ["Bo Quillon"], (anon_, res_))
+        r = rec("<Actor><Name>Ivo</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                "<Actor><FullName>Sofia Ivo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["Sofia Ivo Quillon"])
 
     def test_a_name_split_inside_a_nested_name_element(self):
         """Review v16: <Name><GivenName>A<em>y</em>la</GivenName><FamilyName>Quillon</FamilyName></Name> hides "Ayla"."""
