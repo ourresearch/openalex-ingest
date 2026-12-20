@@ -48,7 +48,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-15"
+VERSION = "language-archive-dc-16"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -215,7 +215,11 @@ def _person_names(person):
         tag = el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
         lang = lang or "language" in tag.lower()
         if tag in ("FullName", "Name", "GivenName", "FamilyName") and not lang:
-            out.append(re.sub(r"\s+", " ", " ".join(el.itertext())).strip())
+            # review v15: the text as XML gives it (no space added where an element splits a word: A<em>y</em>la is
+            # "Ayla") and each piece on its own (<GivenName>Ayla</GivenName><FamilyName>Bo</FamilyName> also "Ayla", "Bo")
+            parts = [t for t in el.itertext()]
+            out.append(re.sub(r"\s+", " ", "".join(parts)).strip())
+            out.extend(re.sub(r"\s+", " ", t).strip() for t in parts if t.strip() and len(parts) > 1)
         else:
             todo.extend((c, lang) for c in el)
     return out
@@ -228,7 +232,9 @@ def _anonymised_words(component):
     out = set()
     for a in _walk(component, "Actor") + _walk(component, "Contributor"):
         if _is_anonymised(a):
-            for form in (f for t in _person_names(a) for f in _shown(_real(t))):
+            # review v15: a placeholder or symbol-only name is dropped after its displayed forms are made, so a name
+            # in compatibility characters only (circled letters) still counts as the letters it shows
+            for form in (f for t in _person_names(a) for f in _shown(t) if _real(f)):
                 for w in WORD.findall(unicodedata.normalize("NFC", form)):
                     out |= _hidden_forms(w)
     return out

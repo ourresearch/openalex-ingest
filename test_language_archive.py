@@ -322,6 +322,25 @@ class Rewrite(unittest.TestCase):
         self.assertTrue(L.normalise(r))
         self.assertEqual(dc(r, "identifier"), [])  # not an opaque handle: no URL written
 
+    def test_anonymised_names_split_by_elements_or_written_in_symbols(self):
+        """Review v15: a name an element splits inside a word (A<em>y</em>la) is the word XML gives, and a name written
+        only in compatibility characters (circled letters) counts as the letters it shows (made-up names)."""
+        ns = "http://www.clarin.eu/cmd/"
+        def rec(actor, title="Session Ayla"):
+            return ET.fromstring(
+                '<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>oai:www.mpi.nl:x_6</identifier>'
+                f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-7</MdSelfLink></Header><Components><Session><Name>s_1</Name>'
+                f'<Title>{title}</Title><MDGroup><Actors><Actor>{actor}<Anonymized>true</Anonymized></Actor></Actors>'
+                '</MDGroup></Session></Components></CMD></metadata></record>')
+        def title(r):
+            return " ".join(el.text or "" for el in r.iter() if el.tag == "{http://purl.org/dc/elements/1.1/}title")
+        for actor in ("<Name>A<em>y</em>la</Name>", "<Name>\u24b6\u24e8\u24db\u24d0</Name>",
+                      "<Name><GivenName>Ayla</GivenName><FamilyName>Quillon</FamilyName></Name>"):
+            r = rec(actor)
+            self.assertTrue(L.normalise(r))
+            self.assertNotIn("Ayla", title(r).split(), actor)
+
     def test_anonymised_names_invisible_and_compatibility_characters(self):
         """Review v13: a name split by an invisible character, or written in mathematical, circled, superscript-digit
         or enclosing-mark forms, is hidden; a person with any Anonymized flag true is never credited, and a person in a
