@@ -410,6 +410,21 @@ class Rewrite(unittest.TestCase):
                     "<Actor><Name>Bo Quillon</Name><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
             self.assertTrue(L.normalise(r))
             self.assertEqual(creators(r), ["Bo Quillon"], anon2)
+        # review v20 (GPT): the Researcher's other name is the anonymised speaker's name: no credit
+        r = rec("<Actor><Name>Ayla Quillon</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                "<Actor><Name>Ayla Quillon</Name><FullName>Dr Ayla Quillon</FullName><Role>Researcher</Role>"
+                "<Anonymized>false</Anonymized></Actor>"
+                "<Actor><GivenName>Bo</GivenName><FamilyName>Quillon</FamilyName><Role>Researcher</Role>"
+                "<Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["Bo Quillon"])
+        # a speaker anonymised by given and family name: a Researcher sharing only the family name keeps the credit
+        r = rec("<Actor><GivenName>Ayla</GivenName><FamilyName>Quillon</FamilyName><Role>Speaker</Role>"
+                "<Anonymized>true</Anonymized></Actor>"
+                "<Actor><GivenName>Bo</GivenName><FamilyName>Quillon</FamilyName><Role>Researcher</Role>"
+                "<Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["Bo Quillon"])
 
     def test_a_name_split_inside_a_nested_name_element(self):
         """Review v16: <Name><GivenName>A<em>y</em>la</GivenName><FamilyName>Quillon</FamilyName></Name> hides "Ayla"."""

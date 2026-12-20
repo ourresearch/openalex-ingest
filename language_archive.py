@@ -56,7 +56,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-21"
+VERSION = "language-archive-dc-22"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -387,6 +387,26 @@ def _whole_names(person):
     return out
 
 
+def _credit_names(person):
+    """review v20 (GPT): every full name the record gives a person: each FullName and Name element read whole (never a
+    language's), and each GivenName with the FamilyName beside it; never a given or a family name alone, so a
+    Researcher who only shares a surname with an anonymised person keeps the credit. Placeholders are no name."""
+    out, todo = [], [(person, False)]
+    while todo:
+        el, lang = todo.pop()
+        tag = _local(el.tag) if isinstance(el.tag, str) else ""
+        lang = lang or "language" in tag.lower()
+        if lang:
+            continue
+        if el is not person and tag in ("FullName", "Name"):
+            out.append(re.sub(r"\s+", " ", "".join(el.itertext())).strip())
+        given = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "GivenName"]
+        family = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "FamilyName"]
+        out.extend(f"{g} {f}" for g in given for f in family if g and f)
+        todo.extend((c, lang) for c in el)
+    return [x for x in out if _real(x)]
+
+
 def _anonymised_names(metadata):
     """review v18 (GPT): the name keys (_name_key) of every name of every person the record marks anonymised; review
     v19 (both): whole names assembled from their parts too, each as written and as displayed (_shown)"""
@@ -406,7 +426,10 @@ def researchers(component, anon_names=frozenset()):
         if not name:
             given, family = _real(_text(_kid(person, "GivenName"))), _real(_text(_kid(person, "FamilyName")))
             name = " ".join(x for x in (given, family) if x)
-        if name and name not in out and not any(_name_key(f) in anon_names for f in _shown(name)):
+        # review v20 (GPT): no credit when ANY full name the record gives this Researcher (not only the one shown) is,
+        # as written or displayed, a name of a person it marks anonymised
+        if name and name not in out and not any(_name_key(f) in anon_names for c in [name, *_credit_names(person)]
+                                                for f in _shown(c)):
             out.append(name)
     return out
 
