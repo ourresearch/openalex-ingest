@@ -324,8 +324,8 @@ class Rewrite(unittest.TestCase):
 
     def test_a_record_left_with_no_title_by_its_anonymised_people_still_has_one(self):
         """Review v15: the second harvest of a record whose only title was a person the archive now marks anonymised
-        replaces the first (an untitled record is dropped downstream, which would leave the first copy shown); a record
-        with no anonymised person and no title stays untitled (made-up names)."""
+        replaces the first (an untitled record is dropped downstream, which would leave the first copy shown); since
+        review v16 a record with no anonymised person and no title gets the neutral title too (made-up names)."""
         ns = "http://www.clarin.eu/cmd/"
         def rec(title, flag):
             return ET.fromstring(
@@ -365,6 +365,15 @@ class Rewrite(unittest.TestCase):
         r = rec("", "<Actor><Name>Session</Name><Anonymized>true</Anonymized></Actor>")
         self.assertTrue(L.normalise(r))
         self.assertEqual(titles(r), ["Untitled record"])
+        # review v17: an anonymised person named "Untitled" (and "Record") leaves only the digits-only fallback
+        r = rec("Untitled", "<Actor><Name>Untitled Record</Name><Anonymized>true</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        (t,) = titles(r)
+        self.assertRegex(t, r"^\d{10}$")
+        self.assertNotIn("Untitled", ET.tostring(r, encoding="unicode"))
+        r2 = rec("Untitled", "<Actor><Name>Untitled Record</Name><Anonymized>true</Anonymized></Actor>")
+        L.normalise(r2)
+        self.assertEqual(titles(r2), [t])  # the same record id always gets the same label
 
     def test_a_name_split_inside_a_nested_name_element(self):
         """Review v16: <Name><GivenName>A<em>y</em>la</GivenName><FamilyName>Quillon</FamilyName></Name> hides "Ayla"."""

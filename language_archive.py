@@ -33,10 +33,17 @@ before a bracket or at an end) goes too. People not marked anonymised are named 
 The header (identifier, datestamp, setSpec) is untouched: each record's setSpec names the collection record it sits in,
 which walden turns into its parent link.
 Records in any other CMD shape still lose their CMD (so no CMD namespace reaches the batch file and shifts the oai_dc
-wrapper's prefix) and keep whatever of the above they carry; one with no title is dropped by Repo.py as any other.
+wrapper's prefix) and keep whatever of the above they carry. A record left with no title it can show gets a neutral
+one ("Untitled session", "Untitled collection", or one that shows no hidden name, the last digits only), so a later copy
+always replaces the earlier (walden drops an untitled record).
+The rewrite reads only the record in hand and keeps no history: it hides the names the CURRENT record gives the people
+it marks anonymised. If a later copy marks someone anonymised and replaces their name with a code ("P01") but leaves the
+earlier name in its own description, the archive's feed shows that name and so does the rewrite, which no longer knows
+it (review v17).
 A record whose metadata is not CMD at all (the endpoint registered with another metadata prefix) raises: rewriting it
 would drop every field, and repo_parsed keeps the first copy of a record forever.
 """
+import hashlib
 import html
 import re
 import unicodedata
@@ -48,7 +55,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-18"
+VERSION = "language-archive-dc-19"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -475,10 +482,13 @@ def normalise(record):
     # reviews v15, v16 (GPT): every record left with no title it can show still gets one, so a later copy always
     # replaces the earlier one (walden drops an untitled record, which would leave the earlier copy, name and all, in
     # place), whatever the archive did to the name: marked it anonymised, replaced it with a pseudonym, or removed it.
-    # The fallback passes the same check as every title (an anonymised person called "Session" cannot be shown by it)
+    # The fallback passes the same check as every title (an anonymised person called "Session" cannot be shown by it);
+    # review v17: the last one is digits only, which no hidden name can be (a name has letters), so one always passes
     if not dict(fields)["title"]:
         kind = "collection" if component is not None and _local(component.tag) in COLLECTION_KINDS else "session"
-        fallback = next((t for t in (f"Untitled {kind}", "Untitled record", "Untitled item")
+        rid = record.findtext(f"{OAI}header/{OAI}identifier") or ""
+        digits = str(int(hashlib.sha256(rid.encode()).hexdigest()[:15], 16) % 10 ** 10).zfill(10)
+        fallback = next((t for t in (f"Untitled {kind}", "Untitled record", "Untitled item", f"Record {digits}", digits)
                          if not any(_holds(x, anon) for x in _shown(t))), "")
         fields[0] = ("title", [fallback] if fallback else [])
     for c in list(metadata):
