@@ -456,6 +456,37 @@ class Rewrite(unittest.TestCase):
                 "<Actor><FullName>Sofia Ivo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
         self.assertTrue(L.normalise(r))
         self.assertEqual(creators(r), ["Sofia Ivo Quillon"])
+        # dc-28 (review v28, Gemini): after one word, "Ma" written as a name is a surname (the credit stays); a degree
+        # after a comma, with dots, in capitals, or Jr or Sr is a degree (no credit)
+        anon_given = ("<Actor><GivenName>Ayla</GivenName><FamilyName>Quillon</FamilyName><Role>Speaker</Role>"
+                      "<Anonymized>true</Anonymized></Actor>")
+        for res_, kept in (("Ayla Ma", True), ("Ayla Ba", True), ("Ayla MA", False), ("Ayla, Ma", False),
+                           ("Ayla M.A.", False), ("Ayla Jr", False), ("Ayla PhD", False)):
+            r = rec(anon_given + f"<Actor><FullName>{res_}</FullName><Role>Researcher</Role>"
+                    "<Anonymized>false</Anonymized></Actor>")
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(creators(r), [res_] if kept else [], res_)
+        # dc-28 (review v28, GPT): a given and a family name in a script written without spaces are also the name
+        # written whole, either way round, on both sides
+        anon_cjk = ("<Actor><FamilyName>岚</FamilyName><GivenName>波</GivenName><Role>Speaker</Role>"
+                    "<Anonymized>true</Anonymized></Actor>")
+        for res_ in ("<FullName>岚波</FullName>", "<FullName>波岚</FullName>", "<FullName>Dr 岚波</FullName>"):
+            r = rec(anon_cjk + f"<Actor>{res_}<Role>Researcher</Role><Anonymized>false</Anonymized></Actor>"
+                    "<Actor><FullName>Bo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(creators(r), ["Bo Quillon"], res_)
+        r = rec("<Actor><FullName>岚波</FullName><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                "<Actor><GivenName>波</GivenName><FamilyName>岚</FamilyName><Role>Researcher</Role>"
+                "<Anonymized>false</Anonymized></Actor>"
+                "<Actor><FullName>Bo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["Bo Quillon"])
+        # one character of it alone is not the name: a Researcher sharing the family character keeps the credit
+        r = rec(anon_cjk + "<Actor><FullName>岚明</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["岚明"])
+        # Latin parts are never run together
+        self.assertEqual(L._joined("Ayla", "Quillon"), [])
         # a title or degree word inside a name is part of the name: "Ma" is a given name here, kept credited
         r = rec("<Actor><Name>Dr Ayla Quillon</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
                 "<Actor><FullName>Ma Ayla Bo</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
@@ -566,6 +597,18 @@ class Rewrite(unittest.TestCase):
         self.assertFalse(any("岚波" in ET.tostring(e, encoding="unicode") for e in r.iter()))
         # one character alone is too common to be a name: "岚" hides nothing
         self.assertEqual(L._hidden_forms("岚"), set())
+        # dc-28 (review v28, GPT): given and family name apart, each one character: the name run together, either way
+        # round, is hidden from text; each character alone still is not
+        for parts in ("<FamilyName>岚</FamilyName><GivenName>波</GivenName>", "<GivenName>波</GivenName><FamilyName>岚</FamilyName>",
+                      "<Name><FamilyName>岚</FamilyName><GivenName>波</GivenName></Name>"):
+            comp = ET.fromstring(f'<Session xmlns="{ns}"><Name>s1</Name><Title>岚波的录音</Title><MDGroup><Actors>'
+                                 f'<Actor>{parts}<Role>Child</Role><Anonymized>true</Anonymized></Actor>'
+                                 '</Actors></MDGroup></Session>')
+            hide = L._anonymised_words(comp)
+            self.assertEqual(L._redact("岚波的录音", hide), "", parts)
+            self.assertEqual(L._redact("波岚的录音", hide), "", parts)
+            self.assertEqual(L._redact("岚山的录音", hide), "岚山的录音", parts)
+            self.assertNotIn("岚波", L.title_of(comp))
 
     def test_a_record_that_hides_someone_says_so(self):
         """dc-26 (review v25): a record marking anyone anonymised carries ANONYMISED_MARK in dc:relation, the fact and

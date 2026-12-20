@@ -56,7 +56,11 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-27"
+VERSION = "language-archive-dc-28"
+# dc-28 (review v28): a given and a family name in a script written without spaces ("岚" + "波") are also the name
+# written whole, either way round ("岚波", "波岚"), in the words hidden from text and in the names compared for credit;
+# and a degree after one word is dropped only after a comma, with dots, in capitals, or Jr or Sr ("Ayla Ma" is a
+# surname, "Ayla MA" a degree); the rest is dc-27.
 # dc-27 (review v27): a researcher's name with an honorific before a one-word anonymised name ("Dr 岚波" and "岚波") is
 # withheld, the one-word name matched exactly (_bare_key); the rest is dc-26.
 # dc-26 (review v25): written into dc:relation of every record that marks anyone anonymised. The nightly
@@ -267,7 +271,9 @@ def _anonymised_words(component):
         if _is_anonymised(a):
             # review v15: a placeholder or symbol-only name is dropped after its displayed forms are made, so a name
             # in compatibility characters only (circled letters) still counts as the letters it shows
-            for form in (f for t in _person_names(a) for f in _shown(t) if _real(f)):
+            # dc-28 (review v28, GPT): a given and a family name in a script written without spaces, run together
+            joined = [x for g, f in _given_family(a) for x in _joined(g, f)]
+            for form in (f for t in _person_names(a) + joined for f in _shown(t) if _real(f)):
                 for w in WORD.findall(unicodedata.normalize("NFC", form)):
                     out |= _hidden_forms(w)
     return out
@@ -395,11 +401,16 @@ def _name_key(text):
     return tuple(sorted(re.findall(r"[^\W_]+", _fold_all(text or ""))))
 
 
-def _whole_names(person):
-    """review v19 (both): the names a person is given, whole: every name element (_person_names) and, wherever a
-    GivenName and a FamilyName sit side by side (under the person or under one of its elements, never a language's),
-    the two together ("Ayla" + "Quillon" is also "Ayla Quillon")"""
-    out, todo = list(_person_names(person)), [(person, False)]
+def _joined(given, family):
+    """dc-28 (review v28, GPT): a given and a family name written in a script without spaces ("岚" + "波") are also the
+    name written whole, either way round ("岚波", "波岚": the record does not say which comes first); [] otherwise"""
+    return [f"{given}{family}", f"{family}{given}"] if _unsegmented(_fold(given + family)) else []
+
+
+def _given_family(person):
+    """every GivenName and FamilyName side by side (under the person or under one of its elements, never a language's),
+    as (given, family)"""
+    out, todo = [], [(person, False)]
     while todo:
         el, lang = todo.pop()
         tag = el.tag.rsplit("}", 1)[-1] if isinstance(el.tag, str) else ""
@@ -407,9 +418,16 @@ def _whole_names(person):
         if not lang:
             given = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "GivenName"]
             family = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "FamilyName"]
-            out.extend(f"{g} {f}" for g in given for f in family if g and f)
+            out.extend((g, f) for g in given for f in family if g and f)
         todo.extend((c, lang) for c in el)
     return out
+
+
+def _whole_names(person):
+    """review v19 (both): the names a person is given, whole: every name element (_person_names) and, wherever a
+    GivenName and a FamilyName sit side by side (under the person or under one of its elements, never a language's),
+    the two together ("Ayla" + "Quillon" is also "Ayla Quillon"; dc-28: "岚" + "波" also "岚波" and "波岚")"""
+    return list(_person_names(person)) + [x for g, f in _given_family(person) for x in (f"{g} {f}", *_joined(g, f))]
 
 
 def _credit_names(person):
@@ -427,7 +445,7 @@ def _credit_names(person):
             out.append(re.sub(r"\s+", " ", "".join(el.itertext())).strip())
         given = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "GivenName"]
         family = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "FamilyName"]
-        out.extend(f"{g} {f}" for g in given for f in family if g and f)
+        out.extend(x for g in given for f in family if g and f for x in (f"{g} {f}", *_joined(g, f)))  # dc-28
         todo.extend((c, lang) for c in el)
     return [x for x in out if _real(x)]
 
@@ -454,16 +472,30 @@ def _bare_key(text):
     left. dc-27 (review v27, GPT): one word too, so "Dr 岚波" is an anonymised "岚波" exactly (a name written without
     spaces is one word); one word only ever matches one word exactly (_held_in never takes one).
     The name is read as space- or comma-separated pieces, each compared without its dots ("Dr.", "Ph.D."), and the
-    pieces kept are split into words as _name_key splits them ("A.B. Quillon" keeps "a", "b")"""
-    pieces = [t for t in re.split(r"[\s,;]+", _fold_all(text or "")) if t]
+    pieces kept are split into words as _name_key splits them ("A.B. Quillon" keeps "a", "b"). dc-28: a degree that
+    would leave one word is dropped only when it is not written as a name is ("Ayla Ma" keeps "ma")"""
+    toks = re.findall(r"[,;]|[^\s,;]+", _fold_all(text or ""))
+    pieces = [t for t in toks if t not in (",", ";")]
+    after_comma = [i > 0 and toks[i - 1] in (",", ";") for i, t in enumerate(toks) if t not in (",", ";")]
+    raw = re.findall(r"[^\s,;]+", unicodedata.normalize("NFC", text or ""))  # as written (case kept), piece by piece
+    raw = raw if len(raw) == len(pieces) else pieces
     bare = [re.sub(r"[\W_]", "", t) for t in pieces]
     while pieces and bare[0] in _TITLES:
-        pieces, bare = pieces[1:], bare[1:]
+        pieces, bare, after_comma, raw = pieces[1:], bare[1:], after_comma[1:], raw[1:]
     while pieces:
         if bare[-1] in _DEGREES:
-            pieces, bare = pieces[:-1], bare[:-1]
+            # dc-28 (review v28, Gemini): "Ayla Ma" is a surname, "Ayla MA" a degree: one that would leave one word is
+            # dropped only after a comma, written with dots, not written as a name is (capital, then small letters), or
+            # Jr or Sr
+            word = re.sub(r"[\W_]", "", raw[-1])
+            name_like = len(word) >= 2 and word[0].isupper() and word[1:].islower()
+            left = [w for t in pieces[:-1] for w in re.findall(r"[^\W_]+", t)]
+            if (len(left) == 1 and name_like and not after_comma[-1] and "." not in pieces[-1]
+                    and bare[-1] not in ("jr", "sr")):
+                break
+            pieces, bare, after_comma, raw = pieces[:-1], bare[:-1], after_comma[:-1], raw[:-1]
         elif len(bare) >= 2 and (bare[-2], bare[-1]) in _DEGREE_PAIRS:
-            pieces, bare = pieces[:-2], bare[:-2]
+            pieces, bare, after_comma, raw = pieces[:-2], bare[:-2], after_comma[:-2], raw[:-2]
         else:
             break
     words = [w for t in pieces for w in re.findall(r"[^\W_]+", t)]
