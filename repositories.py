@@ -143,6 +143,13 @@ TIMEOUT_BY_URL_PART = {
 BLOCKED_RETRY_WAITS = (30,)
 # no 'Harvester' in the name: bad-bot filters read it as an email harvester (oxjob #2348, 117 of 143 blocking sites)
 USER_AGENT = 'OpenAlex/1.0 (+https://help.openalex.org/how-to/repositories/; mailto:support@openalex.org)'
+# Hosts that let our fixed address (STATIC_IP_PROXY) through only for the name our page checks still use (Taxicab's
+# fixed_address.USER_AGENT; the harvester's own until 21 Nov 2026), so direct requests to them carry that name. HKU
+# Scholars Hub was asked on 1 Dec 2026 to let "44.208.99.237 with OpenAlexHarvester/1.0" through and did on
+# 18 Dec: Taxicab's record pages and an OAI Identify from that address with that name pass, but the harvester's
+# OpenAlex/1.0 met a Cloudflare challenge there on 20 Dec, from the same address (oxjob #2207). Zyte requests keep USER_AGENT.
+PAGE_CHECK_USER_AGENT = 'OpenAlexHarvester/1.0 (+https://help.openalex.org/how-to/repositories/; mailto:support@openalex.org)'
+PAGE_CHECK_UA_HOSTS = frozenset({'hub.hku.hk'})
 # A dated ListRecords failing with one of these, while the same request without dates answers, means the server can't
 # filter by date (oxjob #2626): the run walks the feed undated and keeps what's new. Not timeouts: those servers are slow,
 # not refusing (CONTENTdm answered a dated request in 110 s; walking it undated took 25 min for 3 new records of 50,199).
@@ -1896,7 +1903,8 @@ class MySickle(Sickle):
         self.logger.warning(message)
 
     def request_headers(self):
-        headers = {'User-Agent': USER_AGENT}
+        page_check_name = urlparse(self.endpoint).hostname in PAGE_CHECK_UA_HOSTS
+        headers = {'User-Agent': PAGE_CHECK_USER_AGENT if page_check_name else USER_AGENT}
         if self.identity_encoding:
             headers['Accept-Encoding'] = 'identity'
         return headers
