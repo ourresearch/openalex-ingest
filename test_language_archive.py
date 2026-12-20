@@ -439,6 +439,19 @@ class Rewrite(unittest.TestCase):
                     "<Actor><FullName>Bo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
             self.assertTrue(L.normalise(r))
             self.assertEqual(creators(r), ["Bo Quillon"], (anon_, res_))
+        # dc-27 (review v27, GPT): a one-word name with a title or a degree is that word exactly ("Dr 岚波" is an
+        # anonymised "岚波", a name written without spaces), either way round
+        for anon_, res_ in (("岚波", "Dr 岚波"), ("Dr 岚波", "岚波"), ("Ivo", "Prof. Ivo"), ("Ivo, PhD", "Ivo")):
+            r = rec(f"<Actor><Name>{anon_}</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                    f"<Actor><FullName>{res_}</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>"
+                    "<Actor><FullName>Bo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(creators(r), ["Bo Quillon"], (anon_, res_))
+        # ... and one word still never holds a longer name nor is held in one, titled or not
+        r = rec("<Actor><Name>Dr Ivo</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                "<Actor><FullName>Prof. Sofia Ivo</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["Prof. Sofia Ivo"])
         r = rec("<Actor><Name>Ivo</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
                 "<Actor><FullName>Sofia Ivo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
         self.assertTrue(L.normalise(r))

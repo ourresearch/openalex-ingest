@@ -56,7 +56,9 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-26"
+VERSION = "language-archive-dc-27"
+# dc-27 (review v27): a researcher's name with an honorific before a one-word anonymised name ("Dr 岚波" and "岚波") is
+# withheld, the one-word name matched exactly (_bare_key); the rest is dc-26.
 # dc-26 (review v25): written into dc:relation of every record that marks anyone anonymised. The nightly
 # (CreateWorksBaseBylines) never fills a study's byline from the records below it when the study's own record carries
 # it, so no name a study hides can reach its byline from one of its sessions. It carries the fact only, never a name.
@@ -448,7 +450,9 @@ _DEGREE_PAIRS = {("ph", "d"), ("d", "phil"), ("m", "phil"), ("m", "sc"), ("b", "
 
 
 def _bare_key(text):
-    """the name key (_name_key) of a name with its leading titles and trailing degrees dropped; None below two words.
+    """the name key (_name_key) of a name with its leading titles and trailing degrees dropped; None when no word is
+    left. dc-27 (review v27, GPT): one word too, so "Dr 岚波" is an anonymised "岚波" exactly (a name written without
+    spaces is one word); one word only ever matches one word exactly (_held_in never takes one).
     The name is read as space- or comma-separated pieces, each compared without its dots ("Dr.", "Ph.D."), and the
     pieces kept are split into words as _name_key splits them ("A.B. Quillon" keeps "a", "b")"""
     pieces = [t for t in re.split(r"[\s,;]+", _fold_all(text or "")) if t]
@@ -463,7 +467,7 @@ def _bare_key(text):
         else:
             break
     words = [w for t in pieces for w in re.findall(r"[^\W_]+", t)]
-    return tuple(sorted(words)) if len(words) >= 2 else None
+    return tuple(sorted(words)) if words else None
 
 
 def _held_in(big, small):
