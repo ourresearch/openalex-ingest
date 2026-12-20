@@ -48,7 +48,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-16"
+VERSION = "language-archive-dc-17"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -471,6 +471,12 @@ def normalise(record):
     # review v12: the last word, fail-closed: a text any displayed form of which still holds a hidden name is not written
     fields = [(f, [v for v in vals if not (f in ("title", "description", "relation") and v
                                            and any(_holds(x, anon) for x in _shown(v)))]) for f, vals in fields]
+    # review v15 (GPT): a record that names an anonymised person and is left with no title it can show still gets one,
+    # so when the archive marks someone anonymised in a record published before, the new copy replaces the old one
+    # (walden drops an untitled record, which would leave the earlier copy, name and all, in place)
+    if anon and not dict(fields)["title"]:
+        kind = "collection" if component is not None and _local(component.tag) in COLLECTION_KINDS else "session"
+        fields[0] = ("title", [f"Untitled {kind}"])
     for c in list(metadata):
         metadata.remove(c)
     wrapper = metadata.makeelement(f"{OAI_DC}dc", {})

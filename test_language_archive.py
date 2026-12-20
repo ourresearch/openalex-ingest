@@ -322,6 +322,28 @@ class Rewrite(unittest.TestCase):
         self.assertTrue(L.normalise(r))
         self.assertEqual(dc(r, "identifier"), [])  # not an opaque handle: no URL written
 
+    def test_a_record_left_with_no_title_by_its_anonymised_people_still_has_one(self):
+        """Review v15: the second harvest of a record whose only title was a person the archive now marks anonymised
+        replaces the first (an untitled record is dropped downstream, which would leave the first copy shown); a record
+        with no anonymised person and no title stays untitled (made-up names)."""
+        ns = "http://www.clarin.eu/cmd/"
+        def rec(title, flag):
+            return ET.fromstring(
+                '<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>oai:www.mpi.nl:x_7</identifier>'
+                f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-7</MdSelfLink></Header><Components><Session><Name>...</Name>'
+                f'<Title>{title}</Title><MDGroup><Actors><Actor><Name>Ayla Quillon</Name>'
+                f'<Anonymized>{flag}</Anonymized></Actor></Actors></MDGroup></Session></Components></CMD></metadata></record>')
+        def titles(r):
+            return [el.text for el in r.iter() if el.tag == "{http://purl.org/dc/elements/1.1/}title"]
+        first, second, blank = rec("Ayla Quillon", "false"), rec("Ayla Quillon", "true"), rec("", "false")
+        for r in (first, second, blank):
+            self.assertTrue(L.normalise(r))
+        self.assertEqual(titles(first), ["Ayla Quillon"])
+        self.assertEqual(titles(second), ["Untitled session"])
+        self.assertEqual(titles(blank), [])
+        self.assertNotIn("Ayla", ET.tostring(second, encoding="unicode"))
+
     def test_anonymised_names_split_by_elements_or_written_in_symbols(self):
         """Review v15: a name an element splits inside a word (A<em>y</em>la) is the word XML gives, and a name written
         only in compatibility characters (circled letters) counts as the letters it shows (made-up names)."""
