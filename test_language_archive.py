@@ -389,8 +389,11 @@ class Rewrite(unittest.TestCase):
         def creators(r):
             return [el.text for el in r.iter() if el.tag == "{http://purl.org/dc/elements/1.1/}creator"]
         anon = "<Actor><Name>Ayla Quillon</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
-        for credited in ("Ayla Quillon", "Quillon, Ayla", "AYLA QUILLON"):
-            r = rec(anon + f"<Actor><Name>{credited}</Name><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+        for credited in ("Ayla Quillon", "Quillon, Ayla", "AYLA QUILLON", "contributor"):
+            person = (f"<Actor><Name>{credited}</Name><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>"
+                      if credited != "contributor" else
+                      "<Contributor><Name>Ayla Quillon</Name><Role>Researcher</Role></Contributor>")
+            r = rec(anon + person)
             self.assertTrue(L.normalise(r))
             self.assertEqual(creators(r), [], credited)
             self.assertNotIn("Ayla", ET.tostring(r, encoding="unicode"))
