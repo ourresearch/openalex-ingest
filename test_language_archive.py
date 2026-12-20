@@ -400,6 +400,16 @@ class Rewrite(unittest.TestCase):
         r = rec(anon + "<Actor><Name>Bo Quillon</Name><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
         self.assertTrue(L.normalise(r))
         self.assertEqual(creators(r), ["Bo Quillon"])
+        # review v19 (both): the anonymised name given in parts, or written with an entity, is still that name
+        for anon2 in ("<Actor><GivenName>Ayla</GivenName><FamilyName>Quillon</FamilyName><Role>Speaker</Role>"
+                      "<Anonymized>true</Anonymized></Actor>",
+                      "<Actor><Name><GivenName>Ayla</GivenName><FamilyName>Quillon</FamilyName></Name><Role>Speaker</Role>"
+                      "<Anonymized>true</Anonymized></Actor>",
+                      "<Actor><Name>Ay&amp;#108;a Quillon</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"):
+            r = rec(anon2 + "<Contributor><Name>Ayla Quillon</Name><Role>Researcher</Role></Contributor>"
+                    "<Actor><Name>Bo Quillon</Name><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(creators(r), ["Bo Quillon"], anon2)
 
     def test_a_name_split_inside_a_nested_name_element(self):
         """Review v16: <Name><GivenName>A<em>y</em>la</GivenName><FamilyName>Quillon</FamilyName></Name> hides "Ayla"."""
