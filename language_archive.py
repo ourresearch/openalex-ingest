@@ -56,7 +56,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-23"
+VERSION = "language-archive-dc-24"
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -411,7 +411,23 @@ def _anonymised_names(metadata):
     """review v18 (GPT): the name keys (_name_key) of every name of every person the record marks anonymised; review
     v19 (both): whole names assembled from their parts too, each as written and as displayed (_shown)"""
     return {k for a in _walk(metadata, "Actor") + _walk(metadata, "Contributor") if _is_anonymised(a)
-            for t in _whole_names(a) for f in _shown(t) for k in [_name_key(f)] if k}
+            for t in _whole_names(a) for f in _shown(t) for k in [_name_key(f), _bare_key(f)] if k}
+
+
+# dc-24: a title before a name and a degree after it, dropped for a second key, so "Dr Ayla Quillon" and "Ayla Quillon,
+# PhD" are both "Ayla Quillon"; only at the name's two edges, so a word inside a name is never taken for one
+_TITLES = {"dr", "prof", "professor", "mr", "mrs", "ms", "miss", "mx", "drs", "dott", "ir", "mag", "dipl"}
+_DEGREES = {"phd", "dphil", "mphil", "msc", "ma", "ba", "bsc", "md", "jr", "sr"}
+
+
+def _bare_key(text):
+    """the name key (_name_key) of a name with its leading titles and trailing degrees dropped; None below two words"""
+    words = re.findall(r"[^\W_]+", _fold_all(text or ""))
+    while words and words[0] in _TITLES:
+        words = words[1:]
+    while words and words[-1] in _DEGREES:
+        words = words[:-1]
+    return tuple(sorted(words)) if len(words) >= 2 else None
 
 
 def _held_in(big, small):
@@ -434,9 +450,9 @@ def _withheld(names, anon_names):
     (a title or suffix around it), or is held whole within one"""
     for c in names:
         for f in _shown(c):
-            k = _name_key(f)
-            if k and (k in anon_names or any(_held_in(k, x) or _held_in(x, k) for x in anon_names)):
-                return True
+            for k in (_name_key(f), _bare_key(f)):  # dc-24: bare of titles and degrees too
+                if k and (k in anon_names or any(_held_in(k, x) or _held_in(x, k) for x in anon_names)):
+                    return True
     return False
 
 

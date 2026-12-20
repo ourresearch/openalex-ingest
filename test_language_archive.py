@@ -427,8 +427,10 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(creators(r), ["Bo Quillon"])
         # review v21 (GPT): the Researcher's only name holds the anonymised name whole with a title, or the anonymised
         # name holds the Researcher's whole: no credit either way; a one-word name (a kinship name) is never "held"
+        # dc-24 (review v22): both sides dressed differently, a title on one and a degree on the other
         for anon_, res_ in (("Ayla Quillon", "Dr Ayla Quillon"), ("Ayla Quillon", "Quillon, Ayla, PhD"),
-                            ("Dr Ayla Quillon", "Ayla Quillon")):
+                            ("Dr Ayla Quillon", "Ayla Quillon"), ("Dr Ayla Quillon", "Ayla Quillon, PhD"),
+                            ("Prof. Ayla Quillon", "Quillon, Ayla, MA")):
             r = rec(f"<Actor><Name>{anon_}</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
                     f"<Actor><FullName>{res_}</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>"
                     "<Actor><FullName>Bo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
@@ -438,6 +440,11 @@ class Rewrite(unittest.TestCase):
                 "<Actor><FullName>Sofia Ivo Quillon</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
         self.assertTrue(L.normalise(r))
         self.assertEqual(creators(r), ["Sofia Ivo Quillon"])
+        # a title or degree word inside a name is part of the name: "Ma" is a given name here, kept credited
+        r = rec("<Actor><Name>Dr Ayla Quillon</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                "<Actor><FullName>Ma Ayla Bo</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+        self.assertTrue(L.normalise(r))
+        self.assertEqual(creators(r), ["Ma Ayla Bo"])
 
     def test_a_name_split_inside_a_nested_name_element(self):
         """Review v16: <Name><GivenName>A<em>y</em>la</GivenName><FamilyName>Quillon</FamilyName></Name> hides "Ayla"."""
