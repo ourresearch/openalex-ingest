@@ -58,10 +58,10 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
 VERSION = "language-archive-dc-32"
-# dc-32: three studies carry the mark below though their own record hides no one (CREDITS_SOMEONE_BELOW): the archive credits
-# a person as Researcher in some of the study's sessions and marks the same person anonymised, as a speaker, an author or an
-# informant, in others. Each session keeps what the archive gives it; the study's byline is not made from them. The rest is
-# dc-31.
+# dc-32: six studies carry the mark below though their own record hides no one (CREDITS_SOMEONE_BELOW): the archive credits a
+# person as Researcher in some of the study's sessions and marks the same person anonymised in others, as a participant (a
+# speaker, an author, an informant, no role given) or in at least as many sessions as it credits them. Each session keeps
+# what the archive gives it; the study's byline is not made from them. The rest is dc-31.
 # dc-31: a collection of one participant's sessions is often titled with that person's name, while each session in it
 # marks the person anonymised. The rewrite reads one record at a time and cannot see that, so the collections the 19 Dec
 # 2026 walk shows it for are listed here, by the start of the SHA-256 of their record id (never a name): each gets a
@@ -81,7 +81,9 @@ VERSION = "language-archive-dc-32"
 # (CreateWorksBaseBylines) never fills a study's byline from the records below it when the study's own record carries
 # it, so no name a study hides can reach its byline from one of its sessions. It carries the fact only, never a name.
 ANONYMISED_MARK = "participants: anonymised"
-CREDITS_SOMEONE_BELOW = frozenset("0e93f21b461e89d0 11114a3dac1bddf4 c4b5a64dccc4ca27".split())  # hashes as below
+CREDITS_SOMEONE_BELOW = frozenset("""
+0e93f21b461e89d0 11114a3dac1bddf4 432e349e73f99e20 569c672848ca5502 c4b5a64dccc4ca27 c88276dd227614f3
+""".split())  # hashes as below
 NAMES_SOMEONE_BELOW = {
     "title": frozenset("""
 00aa853ad4b5331c 01bd5e1cf54b8bfe 02ac76bc62e2bf0d 0341bf4894dcece0 06378fdeb767f2ac 08ebea8c4027d98a

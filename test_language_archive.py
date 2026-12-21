@@ -395,7 +395,7 @@ class Rewrite(unittest.TestCase):
                 self.assertTrue(L.normalise(r))
         self.assertEqual([dc(r, "relation") for r in got], [[L.ANONYMISED_MARK], [], [L.ANONYMISED_MARK], [L.ANONYMISED_MARK]])
         self.assertEqual({tuple(dc(r, "title")) for r in got}, {("Songs of the coast",)})
-        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_SOMEONE_BELOW) and len(L.CREDITS_SOMEONE_BELOW) == 3)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_SOMEONE_BELOW) and len(L.CREDITS_SOMEONE_BELOW) == 6)
 
     def test_a_later_copy_that_drops_or_pseudonymises_the_name_still_replaces_the_first(self):
         """Review v16: the archive replaces the name with a pseudonym, or removes the person, and empties the title: the
