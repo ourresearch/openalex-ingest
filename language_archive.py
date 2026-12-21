@@ -56,7 +56,7 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-29"
+VERSION = "language-archive-dc-30"
 # dc-29 (review v30): the words of a name in a script written without spaces ("岚 波" in one FullName, not only a given
 # and a family name) are also the name written whole, from any of its words round ("岚波", "波岚"; _closed), for the words
 # hidden and for credit; and a text is also read with what stands between two such characters dropped (_holds), so
@@ -550,18 +550,41 @@ def _withheld(names, anon_names):
     return False
 
 
+# words a participant is filed under in place of a name ("Mother", "Child of Bo", "Actor 02", "Speaker A")
+_ROLE_WORDS = {"actor", "adult", "aunt", "baby", "boy", "brother", "child", "children", "consultant", "contributor", "cousin",
+               "daughter", "father", "girl", "grandchild", "grandfather", "grandmother", "husband", "infant", "informant",
+               "interviewee", "man", "mother", "neighbor", "neighbour", "nephew", "niece", "parent", "participant",
+               "respondent", "sibling", "signer", "singer", "sister", "son", "speaker", "storyteller", "subject", "test",
+               "uncle", "wife", "woman"}
+
+
+def _is_code(name):
+    """review v31 (GPT): a participant's code or a test entry, not a person's name: it holds a digit ("P03", "Child1"), or
+    opens with a word participants are filed under"""
+    first = re.match(r"[^\W\d_]+", name.strip())
+    return bool(re.search(r"\d", name)) or bool(first and first.group(0).lower() in _ROLE_WORDS)
+
+
+def _names_nobody(name):
+    """an address, or two to four capitals alone (initials): it may be a researcher's, but it is no name to publish"""
+    return "@" in name or bool(re.fullmatch(r"[A-Z](?:[.\s-]*[A-Z]){1,3}\.?", name.strip()))
+
+
 def researchers(component, anon_names=frozenset()):
     """Names of the people the record gives the role Researcher, in record order, each once. Review v18 (GPT): never a
     name the same record gives a person it marks anonymised (a researcher also listed, anonymised, as a speaker: 4
-    records of the walk), in any order of its words."""
+    records of the walk), in any order of its words. Review v31 (GPT): and never a code. A person one of whose names is
+    one is a participant filed under the wrong role, flagged or not, so none of their names is shown."""
     out = []
     for person in _walk(component, "Actor") + _walk(component, "Contributor"):
         if not is_researcher(person) or _is_anonymised(person):
             continue
-        name = _real(_text(_kid(person, "FullName"))) or _real(_text(_kid(person, "Name")))
-        if not name:
-            given, family = _real(_text(_kid(person, "GivenName"))), _real(_text(_kid(person, "FamilyName")))
-            name = " ".join(x for x in (given, family) if x)
+        full, short = _real(_text(_kid(person, "FullName"))), _real(_text(_kid(person, "Name")))
+        given, family = _real(_text(_kid(person, "GivenName"))), _real(_text(_kid(person, "FamilyName")))
+        both = " ".join(x for x in (given, family) if x)
+        if any(_is_code(x) for x in (full, short, both) if x):
+            continue
+        name = next((x for x in (full, short, both) if x and not _names_nobody(x)), "")
         # review v20 (GPT): no credit when ANY full name the record gives this Researcher (not only the one shown) is,
         # as written or displayed, a name of a person it marks anonymised; review v21 (GPT): or holds one whole ("Dr
         # Ayla Quillon" and an anonymised "Ayla Quillon"), or is held whole in one

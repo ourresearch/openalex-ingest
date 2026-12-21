@@ -418,6 +418,22 @@ class Rewrite(unittest.TestCase):
                 "<Anonymized>false</Anonymized></Actor>")
         self.assertTrue(L.normalise(r))
         self.assertEqual(creators(r), ["Bo Quillon"])
+        # dc-30 (review v31, GPT): a participant's code under the role Researcher is no credit, with no flag anywhere, and
+        # nor is any other name of that person; an address or bare initials are no name; short real names stay
+        one = lambda names, flag="Unspecified": rec(f"<Actor>{names}<Role>Researcher</Role><Anonymized>{flag}</Anonymized></Actor>")
+        for names, want in (("<Name>P03</Name>", []), ("<Name>Child1 Ayla</Name>", []), ("<Name>Mother</Name>", []),
+                            ("<Name>Mother of Bo</Name>", []), ("<Name>Actor 02</Name>", []), ("<Name>speaker_A</Name>", []),
+                            ("<Name>P03</Name><FullName>Ayla Quillon</FullName>", []),
+                            ("<Name>Ayla Quillon</Name><FullName>Child1</FullName>", []),
+                            ("<GivenName>Sister</GivenName><FamilyName>Quillon</FamilyName>", []),
+                            ("<Name>AQ</Name>", []), ("<Name>A.Q.</Name>", []), ("<Name>ayla.quillon@example.org</Name>", []),
+                            ("<Name>Ayla Quillon</Name><FullName>AQ</FullName>", ["Ayla Quillon"]),
+                            ("<Name>ayla@example.org</Name><FullName>Ayla Quillon</FullName>", ["Ayla Quillon"]),
+                            ("<Name>Bo</Name>", ["Bo"]), ("<Name>A.Quillon</Name>", ["A.Quillon"]), ("<Name>\u5c9a\u6ce2</Name>", ["\u5c9a\u6ce2"]),
+                            ("<Name>Sonia Quillon</Name>", ["Sonia Quillon"]), ("<Name>Childs, Ayla</Name>", ["Childs, Ayla"])):
+            r = one(names)
+            self.assertTrue(L.normalise(r))
+            self.assertEqual(creators(r), want, names)
         # a speaker anonymised by given and family name: a Researcher sharing only the family name keeps the credit
         r = rec("<Actor><GivenName>Ayla</GivenName><FamilyName>Quillon</FamilyName><Role>Speaker</Role>"
                 "<Anonymized>true</Anonymized></Actor>"
