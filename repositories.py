@@ -135,6 +135,9 @@ TIMEOUT_BY_URL_PART = {
     # University of Warsaw: from a datacenter every request, an empty window too, took 30-64 s to answer, TLS handshake
     # included, so its walk died at 400 records on the 30 s timeout (14 Dec 2026, oxjob #1013)
     'repozytorium.uw.edu.pl/server/oai': (120, 300),
+    # The Language Archive: a page takes 1-2 s, but its network stalls for minutes at a time (21 Dec 2026: no TCP or TLS answer from
+    # two networks), and its first harvest is 6,866 pages in one walk (oxjob #3749)
+    'archive.mpi.nl/oai2': (120, 300),
 }
 # A plain 403 (not a Cloudflare challenge, which switches the endpoint to Zyte) paces the host
 # (one request every SLOW_HOST_INTERVAL s, doubling per further 403) and gets one retry after
