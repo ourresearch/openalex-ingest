@@ -377,7 +377,7 @@ class Rewrite(unittest.TestCase):
             self.assertTrue(hashes and all(re.fullmatch(r"[0-9a-f]{16}", h) for h in hashes), field)
 
     def test_a_listed_study_carries_the_mark_that_keeps_its_byline_empty(self):
-        """dc-32, dc-33: a study whose sessions credit a person whom other sessions of it hide is on a list by the hash
+        """dc-32 to dc-34: a study whose sessions credit a person whom other sessions of it hide is on a list by the hash
         of its record id (made-up ids here): it gets the mark, so the nightly never fills its byline from below, and keeps
         everything else; an unlisted one gets none; a listed one that hides someone itself gets the mark once."""
         ns = "http://www.clarin.eu/cmd/"
@@ -395,7 +395,7 @@ class Rewrite(unittest.TestCase):
                 self.assertTrue(L.normalise(r))
         self.assertEqual([dc(r, "relation") for r in got], [[L.ANONYMISED_MARK], [], [L.ANONYMISED_MARK], [L.ANONYMISED_MARK]])
         self.assertEqual({tuple(dc(r, "title")) for r in got}, {("Songs of the coast",)})
-        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_SOMEONE_BELOW) and len(L.CREDITS_SOMEONE_BELOW) == 12)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_SOMEONE_BELOW) and len(L.CREDITS_SOMEONE_BELOW) == 13)
 
     def test_a_later_copy_that_drops_or_pseudonymises_the_name_still_replaces_the_first(self):
         """Review v16: the archive replaces the name with a pseudonym, or removes the person, and empties the title: the
