@@ -57,8 +57,8 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-33"
-# dc-32, dc-33: twelve studies carry the mark below though their own record hides no one (CREDITS_SOMEONE_BELOW): the
+VERSION = "language-archive-dc-34"
+# dc-32 to dc-34: thirteen studies carry the mark below though their own record hides no one (CREDITS_SOMEONE_BELOW): the
 # archive credits a person as Researcher in some of the study's sessions and marks the same person anonymised in others.
 # Each session keeps what the archive gives it; the study's byline, which the archive does not give, is not made from
 # them. The rest is dc-31.
@@ -82,8 +82,9 @@ VERSION = "language-archive-dc-33"
 # it, so no name a study hides can reach its byline from one of its sessions. It carries the fact only, never a name.
 ANONYMISED_MARK = "participants: anonymised"
 CREDITS_SOMEONE_BELOW = frozenset("""
-0e93f21b461e89d0 11114a3dac1bddf4 432e349e73f99e20 569c672848ca5502 737021f1eba8c5df 7bbafc2b8995fc40
-87c795e9aed9d245 8843b2c70bfe28f9 b9376ae91139e8af c4b5a64dccc4ca27 c88276dd227614f3 ed13db41640a1c95
+0e93f21b461e89d0 11114a3dac1bddf4 432e349e73f99e20 569c672848ca5502 71d3f97787bb5c81 737021f1eba8c5df
+7bbafc2b8995fc40 87c795e9aed9d245 8843b2c70bfe28f9 b9376ae91139e8af c4b5a64dccc4ca27 c88276dd227614f3
+ed13db41640a1c95
 """.split())  # hashes as below
 NAMES_SOMEONE_BELOW = {
     "title": frozenset("""
