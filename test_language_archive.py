@@ -395,7 +395,27 @@ class Rewrite(unittest.TestCase):
                 self.assertTrue(L.normalise(r))
         self.assertEqual([dc(r, "relation") for r in got], [[L.ANONYMISED_MARK], [], [L.ANONYMISED_MARK], [L.ANONYMISED_MARK]])
         self.assertEqual({tuple(dc(r, "title")) for r in got}, {("Songs of the coast",)})
-        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_SOMEONE_BELOW) and len(L.CREDITS_SOMEONE_BELOW) == 13)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_SOMEONE_BELOW) and len(L.CREDITS_SOMEONE_BELOW) == 14)
+
+    def test_a_listed_session_credits_no_one_and_keeps_the_rest(self):
+        """dc-35: a session on CREDITS_WITHHELD (made-up ids here) gets no dc:creator, and keeps its title; an unlisted one
+        keeps its researcher."""
+        ns = "http://www.clarin.eu/cmd/"
+        def rec(rid):
+            return ET.fromstring(
+                f'<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>{rid}</identifier>'
+                f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-7</MdSelfLink></Header><Components><lat-session><Name>Coast</Name>'
+                '<Title>Songs of the coast</Title><Actors><Actor><Name>Ayla Quillon</Name><Role>Researcher</Role>'
+                '<Anonymized>false</Anonymized></Actor></Actors></lat-session></Components></CMD></metadata></record>')
+        a, b = "oai:www.mpi.nl:made_up_1", "oai:www.mpi.nl:made_up_2"
+        with mock.patch.object(L, "CREDITS_WITHHELD", frozenset({hashlib.sha256(a.encode()).hexdigest()[:16]})):
+            got = [rec(a), rec(b)]
+            for r in got:
+                self.assertTrue(L.normalise(r))
+        self.assertEqual([dc(r, "creator") for r in got], [[], ["Ayla Quillon"]])
+        self.assertEqual([dc(r, "title") for r in got], [["Songs of the coast"]] * 2)
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_WITHHELD) and len(L.CREDITS_WITHHELD) == 2)
 
     def test_a_later_copy_that_drops_or_pseudonymises_the_name_still_replaces_the_first(self):
         """Review v16: the archive replaces the name with a pseudonym, or removes the person, and empties the title: the

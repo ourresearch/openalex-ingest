@@ -57,7 +57,10 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-34"
+VERSION = "language-archive-dc-35"
+# dc-35: two sessions' researcher credits are not written, and their study is on the list below (fourteen studies now): an
+# author profile there is today could be linked to their credit by the nightly and shows a name the session hides
+# (CREDITS_WITHHELD, by the same hashes; credit_profiles.py on the 21 Dec 2026 walk). The rest is dc-34.
 # dc-32 to dc-34: thirteen studies carry the mark below though their own record hides no one (CREDITS_SOMEONE_BELOW): the
 # archive credits a person as Researcher in some of the study's sessions and marks the same person anonymised in others.
 # Each session keeps what the archive gives it; the study's byline, which the archive does not give, is not made from
@@ -84,8 +87,9 @@ ANONYMISED_MARK = "participants: anonymised"
 CREDITS_SOMEONE_BELOW = frozenset("""
 0e93f21b461e89d0 11114a3dac1bddf4 432e349e73f99e20 569c672848ca5502 71d3f97787bb5c81 737021f1eba8c5df
 7bbafc2b8995fc40 87c795e9aed9d245 8843b2c70bfe28f9 b9376ae91139e8af c4b5a64dccc4ca27 c88276dd227614f3
-ed13db41640a1c95
+ed13db41640a1c95 f47a2ea0afdacc09
 """.split())  # hashes as below
+CREDITS_WITHHELD = frozenset("04f3af4ed67a275d 90664ef2c091e0be".split())  # dc-35: hashes as below
 NAMES_SOMEONE_BELOW = {
     "title": frozenset("""
 00aa853ad4b5331c 01bd5e1cf54b8bfe 02ac76bc62e2bf0d 0341bf4894dcece0 06378fdeb767f2ac 08ebea8c4027d98a
@@ -778,6 +782,8 @@ def normalise(record):
     digest = hashlib.sha256(rid.encode()).hexdigest()
     named = {f for f, listed in NAMES_SOMEONE_BELOW.items() if digest[:16] in listed}
     fields = [(f, [] if f in named else vals) for f, vals in fields]
+    if digest[:16] in CREDITS_WITHHELD:  # dc-35
+        fields = [(f, [] if f == "creator" else vals) for f, vals in fields]
     # dc-26: the fact that the record hides someone (dc-32: or that a listed study's sessions do), after the check above (a constant, which no hidden name can be part
     # of the meaning of: it is written even when a hidden name is "Participants")
     if digest[:16] in CREDITS_SOMEONE_BELOW or anon or any(
