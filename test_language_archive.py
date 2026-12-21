@@ -1,10 +1,12 @@
 """Offline checks of The Language Archive's CMD rewrite (oxjob #3749): python -m unittest -v test_language_archive.
 
 Fixtures are records from https://archive.mpi.nl/oai2 (metadataPrefix=cmd), trimmed; participants renamed."""
+import hashlib
 import os
 import re
 import unittest
 import xml.etree.ElementTree as ET
+from unittest import mock
 
 os.environ.setdefault("SOURCES_DATABASE_URL", "postgresql://test:test@127.0.0.1:1/test")
 
@@ -26,8 +28,8 @@ PHOTO_SESSION = """<record><header><identifier>oai:www.mpi.nl:lat_1839_00_0000_0
 
 BUNDLE = """<record><header><identifier>oai:www.mpi.nl:mpi_1839_1bc09b47_849b_48c7_9efd_f507408821f5</identifier><datestamp>2025-06-12T13:02:30Z</datestamp><setSpec>mpi_1839_22fee0c0_62ed_4093_a570_8dde8ba23def</setSpec></header><metadata><cmd:CMD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1" xsi:schemaLocation="http://www.clarin.eu/cmd/ http://catalog.clarin.eu/ds/ComponentRegistry/rest/registry/profiles/clarin.eu:cr1:p_1685529187068/xsd"><cmd:Header xmlns:lat="http://lat.mpi.nl/"><cmd:MdCreator>curator@example.org</cmd:MdCreator><cmd:MdCreationDate>2025-06-12</cmd:MdCreationDate><cmd:MdSelfLink lat:flatURI="mpi:1839_1bc09b47_849b_48c7_9efd_f507408821f5">https://hdl.handle.net/1839/1bc09b47-849b-48c7-9efd-f507408821f5</cmd:MdSelfLink><cmd:MdProfile>clarin.eu:cr1:p_1685529187068</cmd:MdProfile></cmd:Header><cmd:Components xmlns:lat="http://lat.mpi.nl/"><cmd:MPI_Bundle><cmd:Title>Analysis Scripts </cmd:Title><cmd:DataType>Other</cmd:DataType><cmd:ResearchField>Cognitive Science</cmd:ResearchField><cmd:Date>2025-06-12</cmd:Date><cmd:Description><cmd:Description>This folder contains the analysis scripts, used to analyze the data as part of project 1.</cmd:Description></cmd:Description><cmd:Contributor><cmd:Name>Sara Mazzini</cmd:Name><cmd:Role>researcher</cmd:Role><cmd:Role>depositor</cmd:Role></cmd:Contributor><cmd:Project><cmd:ProjectName>Intra and inter-brain synchrony during face-to-face dialogue</cmd:ProjectName><cmd:ProjectDescription>Archive of my dissertation project, consisting in one dual-EEG dataset, which was analysed over two experimental studies. The EEG recordings were acquired as dyads engaged in a referential communication task in a clear and in a noisy dialogue condition.</cmd:ProjectDescription></cmd:Project><cmd:Content_Language><cmd:Name>Dutch</cmd:Name><cmd:Id>ISO639-3:nld</cmd:Id></cmd:Content_Language></cmd:MPI_Bundle></cmd:Components></cmd:CMD></metadata></record>"""
 # A collection node as the IMDI conversion writes it: default namespace, no cmd: prefix (trimmed from
-# tla_1839_00_0000_0000_0009_8262_2, renamed).
-CORPUS = """<record><header><identifier>oai:www.mpi.nl:tla_1839_00_0000_0000_0009_8262_2</identifier><datestamp>2018-04-06T11:01:04Z</datestamp><setSpec>tla_1839_00_0000_0000_0008_E89E_2</setSpec></header><metadata><cmd:CMD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1"><Header xmlns="http://www.clarin.eu/cmd/" xmlns:lat="http://lat.mpi.nl/"><MdCreator>IMDI API</MdCreator><cmd:MdSelfLink lat:flatURI="tla:1839_00_0000_0000_0009_8262_2">https://hdl.handle.net/1839/00-0000-0000-0009-8262-2</cmd:MdSelfLink><MdProfile>clarin.eu:cr1:p_1407745712064</MdProfile></Header><Resources xmlns="http://www.clarin.eu/cmd/"><JournalFileProxyList/></Resources><Components xmlns="http://www.clarin.eu/cmd/"><lat-corpus CollectionLevel="SubCollection"><Name>Family</Name><Title>Family</Title><CorpusLink ref="d1"><Name>MPIB_Family_1991-06-25</Name></CorpusLink><descriptions><Description xml:lang="eng">Sessions of one family</Description></descriptions></lat-corpus></Components></cmd:CMD></metadata></record>"""
+# tla_1839_00_0000_0000_0009_8262_2, renamed, with a made-up record id).
+CORPUS = """<record><header><identifier>oai:www.mpi.nl:made_up_corpus</identifier><datestamp>2018-04-06T11:01:04Z</datestamp><setSpec>tla_1839_00_0000_0000_0008_E89E_2</setSpec></header><metadata><cmd:CMD xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:cmd="http://www.clarin.eu/cmd/" CMDVersion="1.1"><Header xmlns="http://www.clarin.eu/cmd/" xmlns:lat="http://lat.mpi.nl/"><MdCreator>IMDI API</MdCreator><cmd:MdSelfLink lat:flatURI="tla:1839_00_0000_0000_0009_8262_2">https://hdl.handle.net/1839/00-0000-0000-0009-8262-2</cmd:MdSelfLink><MdProfile>clarin.eu:cr1:p_1407745712064</MdProfile></Header><Resources xmlns="http://www.clarin.eu/cmd/"><JournalFileProxyList/></Resources><Components xmlns="http://www.clarin.eu/cmd/"><lat-corpus CollectionLevel="SubCollection"><Name>Family</Name><Title>Family</Title><CorpusLink ref="d1"><Name>MPIB_Family_1991-06-25</Name></CorpusLink><descriptions><Description xml:lang="eng">Sessions of one family</Description></descriptions></lat-corpus></Components></cmd:CMD></metadata></record>"""
 
 # CLARIN NL profiles keep the record's title one level down (VALID: Session/Title; trimmed from
 # tla_1839_00_6A499029_872C_4F17_AC57_4A7E36C24C9F), or as the elicitation material's name (SL-TLA, whose
@@ -343,6 +345,36 @@ class Rewrite(unittest.TestCase):
         self.assertEqual(titles(second), ["Untitled session"])
         self.assertEqual(titles(blank), ["Untitled session"])  # review v16: every record keeps a title
         self.assertNotIn("Ayla", ET.tostring(second, encoding="unicode"))
+
+    def test_a_listed_collection_is_not_named_for_the_participant_below_it(self):
+        """dc-31: a collection titled with the name of a person its sessions mark anonymised, which its own record does
+        not say, is on a list by the hash of its record id (made-up ids and names here): a neutral title of its own, its
+        description kept unless that names the person too; any other collection keeps both."""
+        ns, about = "http://www.clarin.eu/cmd/", "Sessions with Ayla, recorded at home"
+        def rec(rid):
+            return ET.fromstring(
+                f'<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>{rid}</identifier>'
+                f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-7</MdSelfLink></Header><Components><lat-corpus><Name>Ayla</Name>'
+                f'<Title>Ayla</Title><descriptions><Description>{about}</Description></descriptions></lat-corpus>'
+                '</Components></CMD></metadata></record>')
+        key = lambda rid: hashlib.sha256(rid.encode()).hexdigest()[:16]
+        a, b, c = "oai:www.mpi.nl:made_up_1", "oai:www.mpi.nl:made_up_2", "oai:www.mpi.nl:made_up_3"
+        listed = {"title": frozenset({key(a), key(b)}), "description": frozenset({key(b)})}
+        with mock.patch.object(L, "NAMES_SOMEONE_BELOW", listed):
+            got = {}
+            for rid in (a, b, c):
+                got[rid] = rec(rid)
+                self.assertTrue(L.normalise(got[rid]))
+        for rid in (a, b):
+            (t,) = dc(got[rid], "title")
+            self.assertRegex(t, r"^Recordings of a participant \(collection \d{10}\)$")
+        self.assertNotEqual(dc(got[a], "title"), dc(got[b], "title"))
+        self.assertEqual([dc(got[r], "description") for r in (a, b, c)], [[about], [], [about]])
+        self.assertEqual(dc(got[c], "title"), ["Ayla"])
+        self.assertNotIn("Ayla", ET.tostring(got[b], encoding="unicode"))
+        for field, hashes in L.NAMES_SOMEONE_BELOW.items():  # the real list: hashes only, nothing anyone can read
+            self.assertTrue(hashes and all(re.fullmatch(r"[0-9a-f]{16}", h) for h in hashes), field)
 
     def test_a_later_copy_that_drops_or_pseudonymises_the_name_still_replaces_the_first(self):
         """Review v16: the archive replaces the name with a pseudonym, or removes the person, and empties the title: the

@@ -40,7 +40,8 @@ always replaces the earlier (walden drops an untitled record).
 The rewrite reads only the record in hand and keeps no history: it hides the names the CURRENT record gives the people
 it marks anonymised. If a later copy marks someone anonymised and replaces their name with a code ("P01") but leaves the
 earlier name in its own description, the archive's feed shows that name and so does the rewrite, which no longer knows
-it (review v17).
+it (review v17). The one exception is a list: the collections of the 19 Dec 2026 walk whose own title or description names
+a person a record in them marks anonymised (NAMES_SOMEONE_BELOW).
 A record whose metadata is not CMD at all (the endpoint registered with another metadata prefix) raises: rewriting it
 would drop every field, and repo_parsed keeps the first copy of a record forever.
 """
@@ -56,7 +57,12 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-30"
+VERSION = "language-archive-dc-31"
+# dc-31: a collection of one participant's sessions is often titled with that person's name, while each session in it
+# marks the person anonymised. The rewrite reads one record at a time and cannot see that, so the collections the 19 Dec
+# 2026 walk shows it for are listed here, by the start of the SHA-256 of their record id (never a name): each gets a
+# neutral title, or loses its description. A researcher, a language or a place named in one is no reason to be listed.
+# A collection the archive adds later is not on the list until the harvest is audited again; the rest is dc-30.
 # dc-29 (review v30): the words of a name in a script written without spaces ("岚 波" in one FullName, not only a given
 # and a family name) are also the name written whole, from any of its words round ("岚波", "波岚"; _closed), for the words
 # hidden and for credit; and a text is also read with what stands between two such characters dropped (_holds), so
@@ -71,6 +77,71 @@ VERSION = "language-archive-dc-30"
 # (CreateWorksBaseBylines) never fills a study's byline from the records below it when the study's own record carries
 # it, so no name a study hides can reach its byline from one of its sessions. It carries the fact only, never a name.
 ANONYMISED_MARK = "participants: anonymised"
+NAMES_SOMEONE_BELOW = {
+    "title": frozenset("""
+00aa853ad4b5331c 01bd5e1cf54b8bfe 02ac76bc62e2bf0d 0341bf4894dcece0 06378fdeb767f2ac 08ebea8c4027d98a
+0ab1b63e26b9861d 0b0001f469d53bc9 0be4c61748a8eb19 0dc743c00f20435b 0deb732dacd089a5 0e9737da48afb44d
+0ebaccf4325bb310 0f629fef23b01ab3 10158729a520a288 10f7824aa5baf98a 11d8f70fb295eda0 1251e16746482834
+12a2876be89378a6 12f477b00720edaa 14498e6cc3db693e 1480e501310b1736 154740e0778a5a1f 15b928b914ffe749
+1701143316c2e12b 171a5e294aa9ccb8 177bca9c7312f722 188adba4c7348f17 1a61e78767af2c24 1c0076e416e8f535
+1cfce57eed7adfbb 1e8a99ff51579ab8 1ea698ed712d5a1d 1ea7a19dda1cdc0e 1f9562f23dd361a7 20ab10d992ad3dd3
+216efe3e40096441 21b7b2f36875a5fa 21e3b06553cf2c16 224ae20f44a2fc7a 24e59750d3be8e9c 253b08aa8b103166
+254b1c666b95dd6a 25fdfe8e765aa240 2635c6810cd10f04 274ea9304e9020ef 28e529db8bfc8a3e 298a018536b6dc70
+2b41bcec3bef11e6 2bd406dda7535a95 2c2da342e622e0f2 2c61b32df2d9b1d8 2d1bf86a6719fe03 2ecb768243113112
+2efd3fa34eb934b2 2f75a78e9f636b56 2fb16c3a8c85458d 2fe151a36146029b 2fe28225e35bc758 303d3f439eee29db
+304d6ee0c27b5530 31784d101196d315 31fd2afbf075904a 321a06f74c9af743 321e66878306bf8a 322eb93823516499
+323bb5bd9d6a08a8 35e429e4e1cef6f9 36365cea060a1578 36f33b9bcf5b0e93 3761cf54a35f2d9c 37808280ece2f013
+37be662291e74545 3a1ef70daa6fe5d3 3b701d501b154b7d 3be24c3143787cb8 3dd30b38b082f9f5 41387bcccd959e8b
+43763029a73b4e94 441fa2b9435b77c3 4552e4adc4ebba78 45fa76c818f87ee2 46845a4798b7039f 46849db11c358179
+471b506090457e3a 476761aaa73a4737 4af5854a3da5a5fd 4b155b64b528eef6 4dd28689f80dd084 4eb3f8097107f912
+4f131e409ff52920 4f77655c7bf08fdc 5006cdd424297bf8 508b7c0199124a4a 5106bfcda97e53ea 549e94059415514e
+5505cd7b1271cfcd 55469b88e0cdac6f 55769c585f3c071c 570a9cb9dc3bb41d 575cbf73c1236522 57b028b22e80148b
+57cfa14b9a32ba7a 57e971642a5871be 58d802b5a7d9aeec 5b154aa0a5f099fe 5b711ff8a3d632f2 5c206fc6b601eb9a
+5ca67660b52119bc 5d92d153291c63f1 5dcead71601437a4 5e9d1db458000fb0 5f06d9a39488d775 5f4746381fcb1a14
+602b4945e033f4bc 6160d3831c058188 616f5c6c41cb6ea3 62c57c74fe9d4cc5 634ea7b0e902796c 638153dc13a73171
+64571b8cc87ec29b 64597721f457c63f 656bacec86520c63 6682b856a53a8a8f 67616b26dbc3f58d 68d6d226b2c71c23
+6924dca402137840 698a35944ed3b8c6 698e44a03ec4825a 699a9aa6ea2e9e8a 69e5573b24eab1ac 6a4ea9e207a35ed0
+6a532f049693e20a 6ab3df098851016c 6bcdaa6f714f9065 6c76fd78104ef816 6d23153a117f8fc6 6d57cfe8388b92b4
+6f84c21ba8566e48 701c31da79eb59f2 7051e98c5ad977cf 7196bc47d84385af 7280feb8f59c076d 72fc6d266855cf72
+734f5bf881be4865 73da1d85b710f5e1 74350027e7a07354 74dcac2abca453ad 76185c1a958f0b82 779b26a4ca7a87cc
+7975a964f336914e 7b72e995cb5197f1 7c242422b096651f 7c55ca582a3604aa 7c7be037405c714a 7c864781b10ee756
+7d53ff3a09c21f82 7df07d543aebe5f0 7e080c130a99475f 7e68b204776503a6 7ec99a81d0e6866c 7f356346b99d4e2c
+806721e69fc4c827 8075654bf852992f 813083e007f4c656 825f5435e5698704 83d7a38497b359e2 844ecafd8a550fd4
+8484857a5e9c1300 84eaf69eddcafb25 851512fdf311680d 85b79449b44b411f 85bf62e5248e30ab 85eaf9bbd6e314cd
+871d6ce7252d0588 8888af693a8092c7 8892f4edebd30e4d 89f9d4d1fdc2c934 8a02f69c268c47d8 8a51412f032ae6ab
+8ac5568c11bc2243 8acafcfdc32324df 8b4bda984af60680 8b774da1b599ce4e 8bf26dade7b64d54 8bfb50c4f117d9d1
+8c11c26568a9255a 8c8a6a666d311eef 8d1b380b7cd5501e 8ed18e7d8819915f 8f27553b04dab42a 8fd48462113ed0b0
+940db257ed12ea6b 946d60662f34188f 967cb2ccf968c1ce 975dad9b9adb5689 97ebfa406eb78d30 988d20e3a5e85024
+99afc76e0606d0ed 99c7b4832c408d60 9a041d06f3758849 9a1534c1fed27971 9a842148b98dd997 9c54bbc89fb6bace
+9c6ee2d8ad094858 9cc367438be7a79f 9cd73ce1e7b53f1b 9db17ab2375f1625 9e5e52baf7772b06 9f0cf5bd7d776ee4
+9f2ba5a18eff1cae a0274e4ceedeefa8 a0c7a8f79ba1c76b a1a532584fda575c a27c93e3ad469918 a2a83b93f58a64f5
+a37b2cd238989a43 a390e2108958eb5c a3b1da036208fb09 a41306dfb196500e a415229c0ad09581 a6d08a061635cadf
+a7231f2fc4f8f2f8 a8a4e2eecb73e425 a8e62a023d00e8f1 a9d85f01a23effc7 ab6377982f8dd1a0 abda7c45c4316b3f
+af31040ae617d228 af94a865a2607980 afe9371a34d9fb08 b09b09a08eb0442a b1e8a13f22f43045 b1f074ff7790b36f
+b221436601d82785 b232ca1e2a7be0f2 b34de576ba9b9614 b46a315608a94439 b477385ce86b8a1e b78ad66b29c5d506
+b78b0b8fe14b0b38 b79397bb4637efae b88eb918e1df2d0b b8a036369e067983 b98a651e5b9511d9 b99baea0767fce8d
+bb5731f65c14ff3a bbb6182c57425033 bc8c474d0d55ce7b be2436773d8338c6 bf73b9a4ba2ad3e0 c3338995e4d8605e
+c4a18dc2919afbbd c4d4d2e6c22001ec c52ffbf95a1ac4e1 c5d912e3191088bd c5fc5dff10eef0c8 c67c81e25254e094
+c67c8f0cf076dad4 c72324c9c53529c5 c74e0e5d96876828 c75130fd22060d6d c7b4cdcac33ebf20 c7d0177a634ff4c9
+c83bafa017f1c8b5 c92f13f5c4201bce c947c0583aef7adb c9a44fea8573e2de c9fb9ccb231bde17 caa8f41cad896551
+ccae0c671a90066c cccc6186c38a965b cd2fa270c37b07bf cd47c57364e9c9b3 cd634af63ea6ce39 cd7087155ef458b7
+cf89365c07c532ec d03363e095ed3098 d14c78a197f7af70 d283c13536ea82be d293ba87eb3e5390 d3fb0aab56e0a001
+d4545cc26bcafc41 d46fd2311f7e43b8 d57199786b5bf619 d5c25acb92f8fa1c d5fce968b1a4fcd0 d73d041257d942b1
+d79b63ad1d04f601 d82b74de534f902e d9a6459a6a29e6c2 daccc815763b50d9 db00da36ed23d02d db2c7e91a28239cd
+dc5b379ec27153eb df19ccfe7c7e7bb5 e26fa7eea5964355 e47338f47fd44c5e e912c1ab7e3043a3 eb7684bd550294dd
+eb7849e248672106 eba052527e2abe74 eba07eb018773908 ebb2658015937926 ec394e0d6cfd3fd2 ecc5ce86a5706fef
+ed89dbcea90a4115 edfe4bd6591b7692 efc1bd6293496b09 efef7a7863f02277 f0e19c413ae4cff9 f1a39a8b49befcd3
+f267ef9a7045373d f42b223971a8c83f f4f5bb1e08e45913 f5026e19b09c2358 f58022b843e2a3af f64b3f6cfa8bf44e
+f6fa4d8a6144394d f726f01f1642489f f7a66cd4b271a32e f81f3d51dd425274 f99204ae65574e5a f9e5a48b3ab13e3c
+fb007a826c4c7cf7 fbba514182ff88f9 fbd7c0f2c485f9d2 fbf10fe2e942a335 fbf25db636d5b305 fc3126f7feae69c4
+fcad8bda8d4e59c8 fdf35c10653da2a2 ff2424b2b195996e ffe509b9a7659da4
+""".split()),
+    "description": frozenset("""
+0be4c61748a8eb19 298a018536b6dc70 2b69183258dfaea4 37be662291e74545 5d8b8d38b01e4377 634ea7b0e902796c
+69016008cd13038c 6e301452d650c8fb 734f5bf881be4865 7541f4187e8e9c66 832ffcfe97555a37 a2e9924f3de21507
+aedfc87c9f989794 e14c1b23b3c7462d f99204ae65574e5a f9e5a48b3ab13e3c
+""".split()),
+}
 
 PUBLISHER = "The Language Archive, Max Planck Institute for Psycholinguistics"
 # CMD kinds that are collections (corpora, deposit collections): their Title names them; every other kind is one recording,
@@ -693,6 +764,11 @@ def normalise(record):
     # review v12: the last word, fail-closed: a text any displayed form of which still holds a hidden name is not written
     fields = [(f, [v for v in vals if not (f in ("title", "description", "relation") and v
                                            and any(_holds(x, anon) for x in _shown(v)))]) for f, vals in fields]
+    # dc-31: a collection whose own title or description names a person a record in it marks anonymised
+    rid = (record.findtext(f"{OAI}header/{OAI}identifier") or "").strip()
+    digest = hashlib.sha256(rid.encode()).hexdigest()
+    named = {f for f, listed in NAMES_SOMEONE_BELOW.items() if digest[:16] in listed}
+    fields = [(f, [] if f in named else vals) for f, vals in fields]
     # dc-26: the fact that the record hides someone, after the check above (a constant, which no hidden name can be part
     # of the meaning of: it is written even when a hidden name is "Participants")
     if anon or any(_is_anonymised(a) for a in _walk(metadata, "Actor") + _walk(metadata, "Contributor")):
@@ -704,9 +780,9 @@ def normalise(record):
     # review v17: the last one is digits only, which no hidden name can be (a name has letters), so one always passes
     if not dict(fields)["title"]:
         kind = "collection" if component is not None and _local(component.tag) in COLLECTION_KINDS else "session"
-        rid = record.findtext(f"{OAI}header/{OAI}identifier") or ""
-        digits = str(int(hashlib.sha256(rid.encode()).hexdigest()[:15], 16) % 10 ** 10).zfill(10)
-        fallback = next((t for t in (f"Untitled {kind}", "Untitled record", "Untitled item", f"Record {digits}", digits)
+        digits = str(int(digest[:15], 16) % 10 ** 10).zfill(10)
+        fallback = next((t for t in ([f"Recordings of a participant (collection {digits})"] if "title" in named else []) +
+                         [f"Untitled {kind}", "Untitled record", "Untitled item", f"Record {digits}", digits]
                          if not any(_holds(x, anon) for x in _shown(t))), "")
         fields[0] = ("title", [fallback] if fallback else [])
     for c in list(metadata):
