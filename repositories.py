@@ -158,6 +158,17 @@ PAGE_CHECK_UA_HOSTS = frozenset({'hub.hku.hk'})
 # filter by date (oxjob #2626): the run walks the feed undated and keeps what's new. Not timeouts: those servers are slow,
 # not refusing (CONTENTdm answered a dated request in 110 s; walking it undated took 25 min for 3 new records of 50,199).
 DATE_REFUSAL_ERRORS = (requests.exceptions.HTTPError, oaiexceptions.BadArgument)
+# One record a DSpace server can't render makes its whole ListRecords page answer HTTP 500, every time, so the walk died
+# at the same offset every day and never reached the records after it. On 21 Dec 2026 13 feeds were stuck like this (NUS at
+# 110,000 of 138,606; HKU Scholars Hub at 3,200), and on the 9 that answered a probe the next offset worked (oxjob #2207;
+# #2377 skipped 12 such pages on 7 hosts in its own reader). MyOAIItemIterator reads such a page record by record and goes on.
+# DSpace's tokens end in the offset: prefix/from/until/set/offset.
+OFFSET_TOKEN_RE = re.compile(r'^([^/]*/[^/]*/[^/]*/[^/]*/)(\d+)$')
+MAX_BAD_PAGES = 30      # a walk
+MAX_LOST_ON_A_PAGE, MAX_LOST_ON_A_WALK = 3, 10  # every bad page read on 21 Dec 2026 had one bad record (#2377: 12 such pages
+#                                     in 8.35M records); more is a failing server, so the walk fails
+# shortcut: a page whose identifiers answer 500 too still fails the walk (KAIST at offset 700, every day); leaving out a whole
+# page needs proof across days that it is the page and not an outage. Add it if a feed worth it turns up.
 SLOW_HOST_INTERVAL = 3.0
 SLOW_HOST_MAX_INTERVAL = 15.0
 # Hosts we must go easy on: host -> (seconds between our requests, piece of a piecewise walk), one harvest at a time.
@@ -1474,6 +1485,7 @@ class EndpointHarvester:
 
 class MyOAIItemIterator(OAIItemIterator):
     _seen = 0  # records on the pages read so far
+    _bad_pages = _lost = 0  # pages that answered HTTP 500, and the records on them the server can't serve
 
     def _next_response(self):
         """A list that answers noRecordsMatch on a resumption token before it has given the completeListSize it advertised
@@ -1486,6 +1498,9 @@ class MyOAIItemIterator(OAIItemIterator):
             self._seen += len(self.oai_response.xml.findall('.//' + self.sickle.oai_namespace + self.element))
         try:
             super()._next_response()
+        except requests.exceptions.HTTPError as e:
+            if getattr(e.response, 'status_code', None) != 500 or not self._read_bad_page():
+                raise
         except NoRecordsMatch:
             # overlaps call_pmh_endpoint's "Short harvest" warning; once the warn-only logs settle, make them one check
             if not (size and str(size).isdigit() and self._seen < int(size)):
@@ -1496,6 +1511,58 @@ class MyOAIItemIterator(OAIItemIterator):
                 raise requests.exceptions.ConnectionError(msg) from None
             logging.getLogger("harvester.lost_list").warning(msg + "; read as the end (oxjob #2380)")
             raise
+
+    def _read_bad_page(self):
+        """The page at the current DSpace offset token answers HTTP 500 (see OFFSET_TOKEN_RE): list its identifiers, which
+        needs no metadata, read each record with GetRecord, leave out (and log) the few that fail too, and go on at the next
+        page. False: not such a page, or anything that looks like a failing server; the caller raises, and the next run
+        starts from the old checkpoint. A finished walk moves the checkpoint past what it left out, so when in doubt, fail."""
+        bad = self.resumption_token
+        match = OFFSET_TOKEN_RE.match((bad.token or '') if bad else '')
+        if (not match or self.verb != 'ListRecords' or self._bad_pages >= MAX_BAD_PAGES
+                or not str(bad.complete_list_size or '').isdigit()):
+            return False
+        self._bad_pages += 1
+        prefix, offset, size = match.group(1), int(match.group(2)), int(bad.complete_list_size)
+        where = f"{self.sickle.endpoint} at offset {offset} of {size}"
+        ns = './/' + self.sickle.oai_namespace
+        try:
+            page = self.sickle.harvest(verb='ListIdentifiers', resumptionToken=bad.token)
+        except requests.exceptions.HTTPError as e:
+            if getattr(e.response, 'status_code', None) != 500:
+                raise
+            return False
+        identifiers = [h.findtext(self.sickle.oai_namespace + 'identifier') for h in page.xml.iterfind(ns + 'header')]
+        after = offset + len(identifiers)
+        token = page.xml.find(ns + 'resumptionToken')
+        if (not identifiers or after > size or token is None or token.get('completeListSize') != bad.complete_list_size
+                or (token.text or '') != (f"{prefix}{after}" if after < size else '')
+                or int(token.get('cursor') or -1) <= int(bad.cursor or 0)):  # bad.cursor is the page before's
+            return False  # an OAI error, a page read before, or a list that doesn't go on where this one should
+
+        items, lost = [], []
+        for identifier in identifiers:
+            record = None
+            try:
+                record = self.sickle.harvest(verb='GetRecord', identifier=identifier,
+                                             metadataPrefix=self.params.get('metadataPrefix')).xml.find(ns + self.element)
+            except requests.exceptions.HTTPError as e:
+                if getattr(e.response, 'status_code', None) != 500:
+                    raise
+            if record is not None and record.findtext(ns + 'identifier') == identifier:
+                items.append(record)
+                continue
+            lost.append(identifier)
+            if len(lost) > MAX_LOST_ON_A_PAGE or self._lost + len(lost) > MAX_LOST_ON_A_WALK:
+                return False
+        self._lost += len(lost)
+        self.oai_response = page
+        self.resumption_token = self._get_resumption_token()
+        self._items = iter(items)
+        self._seen += len(identifiers)  # the page's own count is of <record>, and an identifier list has none
+        LOGGER.warning(f"Bad page: {where} answers HTTP 500: read {len(items)} of its {len(identifiers)} records one by "
+                       f"one; left out {len(lost)} the server can't serve: {', '.join(lost)} (oxjob #2207)")
+        return True
 
     def _get_resumption_token(self):
         resumption_token_element = self.oai_response.xml.find(
