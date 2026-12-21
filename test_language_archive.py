@@ -486,7 +486,21 @@ class Rewrite(unittest.TestCase):
         self.assertTrue(L.normalise(r))
         self.assertEqual(creators(r), ["岚明"])
         # Latin parts are never run together
-        self.assertEqual(L._joined("Ayla", "Quillon"), [])
+        self.assertEqual(L._closed("Ayla Quillon"), [])
+        # dc-29 (review v30, GPT): the same name written with a space on one side and without on the other, in one name
+        # element, either way round, with a title, and in scripts whose words fold (Hangul, Thai)
+        self.assertEqual(L._closed("Dr 岚 波"), ["Dr 岚波", "Dr 波岚"])
+        for anon_, res_ in (("岚 波", "岚波"), ("岚波", "岚 波"), ("岚 波", "波岚"), ("岚 波", "Dr 岚波"), ("Dr 岚 波", "岚波"),
+                            ("岚・波", "岚波"), ("김 민", "김민"), ("김민", "김 민"), ("อัย ลา", "อัยลา")):
+            r = rec(f"<Actor><FullName>{anon_}</FullName><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                    f"<Actor><FullName>{res_}</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+            L.normalise(r)
+            self.assertEqual(creators(r), [], (anon_, res_))
+        for res_ in ("岚 明", "岚明", "明 波"):  # one shared character is no shared name
+            r = rec("<Actor><FullName>岚 波</FullName><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
+                    f"<Actor><FullName>{res_}</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
+            L.normalise(r)
+            self.assertEqual(creators(r), [res_])
         # a title or degree word inside a name is part of the name: "Ma" is a given name here, kept credited
         r = rec("<Actor><Name>Dr Ayla Quillon</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor>"
                 "<Actor><FullName>Ma Ayla Bo</FullName><Role>Researcher</Role><Anonymized>false</Anonymized></Actor>")
@@ -609,6 +623,15 @@ class Rewrite(unittest.TestCase):
             self.assertEqual(L._redact("波岚的录音", hide), "", parts)
             self.assertEqual(L._redact("岚山的录音", hide), "岚山的录音", parts)
             self.assertNotIn("岚波", L.title_of(comp))
+        # dc-29 (review v30, GPT): the name written with a space on either side, in one name element or in the text
+        for name, text in (("岚 波", "岚波的录音"), ("岚波", "岚 波 的录音"), ("岚 波", "录音・岚・波"), ("김 민", "김민의 녹음"),
+                           ("김민", "김 민 의 녹음"), ("อัย ลา", "เสียงของอัยลา"), ("อัยลา", "เสียงของ อัย ลา")):
+            comp = ET.fromstring(f'<Session xmlns="{ns}"><Name>s1</Name><Title>{text}</Title><MDGroup><Actors>'
+                                 f'<Actor><FullName>{name}</FullName><Anonymized>true</Anonymized></Actor></Actors></MDGroup></Session>')
+            hide = L._anonymised_words(comp)
+            self.assertEqual(L._redact(text, hide), "", (name, text))
+            self.assertNotIn(text, L.title_of(comp))
+            self.assertEqual(L._redact("岚山 的 录音", hide), "岚山 的 录音")
 
     def test_a_record_that_hides_someone_says_so(self):
         """dc-26 (review v25): a record marking anyone anonymised carries ANONYMISED_MARK in dc:relation, the fact and

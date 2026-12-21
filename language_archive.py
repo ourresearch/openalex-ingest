@@ -56,7 +56,11 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-28"
+VERSION = "language-archive-dc-29"
+# dc-29 (review v30): the words of a name in a script written without spaces ("岚 波" in one FullName, not only a given
+# and a family name) are also the name written whole, from any of its words round ("岚波", "波岚"; _closed), for the words
+# hidden and for credit; and a text is also read with what stands between two such characters dropped (_holds), so
+# "岚 波" does not show the hidden "岚波". No record of the 19 Dec walk changes; the rest is dc-28.
 # dc-28 (review v28): a given and a family name in a script written without spaces ("岚" + "波") are also the name
 # written whole, either way round ("岚波", "波岚"), in the words hidden from text and in the names compared for credit;
 # and a degree after one word is dropped only after a comma, with dots, in capitals, or Jr or Sr ("Ayla Ma" is a
@@ -174,9 +178,30 @@ def _fold_all(text):
 # dc-25 (review v23, GPT): scripts written without spaces between words (Han, kana, Hangul and its jamo, Thai, Lao,
 # Khmer, Myanmar, Tibetan, Javanese, Balinese): a name there runs into the words around it, so it is looked for inside
 # the text, not as a word (_holds), and a text that holds one is dropped (_redact). The 19 Dec walk has no such name
-_UNSEGMENTED = re.compile("[\u0e00-\u0eff\u0f00-\u0fff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u1b00-\u1b7f"
-                          "\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\ua980-\ua9df"
-                          "\uac00-\ud7ff\uf900-\ufaff\U00020000-\U0003134f]")
+_UNSPACED_BLOCKS = ("\u0e00-\u0eff\u0f00-\u0fff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u1b00-\u1b7f"
+                    "\u3040-\u30ff\u3130-\u318f\u3400-\u4dbf\u4e00-\u9fff\ua960-\ua97f\ua980-\ua9df"
+                    "\uac00-\ud7ff\uf900-\ufaff\U00020000-\U0003134f")
+# dc-29: their letters and marks only: the punctuation in those blocks ("岚・波", a Tibetan tsheg) stands between words
+_THEIR_PUNCTUATION = "".join(c for c in map(chr, [*range(0x0e00, 0x1b80), *range(0x3040, 0x3190), *range(0xa960, 0xa9e0)])
+                             if unicodedata.category(c)[0] in "PSZ")
+_UNSEGMENTED = re.compile(f"(?:(?![{re.escape(_THEIR_PUNCTUATION)}])[{_UNSPACED_BLOCKS}])")
+
+
+_BETWEEN = f"(?:(?!{_UNSEGMENTED.pattern})[\\W_])+"  # what can stand between two words of such a script
+_RUN = re.compile(f"{_UNSEGMENTED.pattern}+(?:{_BETWEEN}{_UNSEGMENTED.pattern}+)+")
+_GAP = re.compile(f"(?<={_UNSEGMENTED.pattern}){_BETWEEN}(?={_UNSEGMENTED.pattern})")
+
+
+def _closed(name):
+    """dc-29 (review v30, GPT): the name with its neighbouring words in a script written without spaces run together,
+    begun from each of them in turn ("Dr 岚 波": "Dr 岚波", "Dr 波岚": the record does not say which comes first); []
+    when no two such words stand side by side"""
+    run = _RUN.search(name or "")
+    if not run:
+        return []
+    words = re.split(_BETWEEN, run.group(0))
+    turns = [words[i:] + words[:i] for i in range(min(len(words), 6))]
+    return [name[:run.start()] + "".join(t) + name[run.end():] for t in turns]
 
 
 def _unsegmented(form):
@@ -271,9 +296,9 @@ def _anonymised_words(component):
         if _is_anonymised(a):
             # review v15: a placeholder or symbol-only name is dropped after its displayed forms are made, so a name
             # in compatibility characters only (circled letters) still counts as the letters it shows
-            # dc-28 (review v28, GPT): a given and a family name in a script written without spaces, run together
-            joined = [x for g, f in _given_family(a) for x in _joined(g, f)]
-            for form in (f for t in _person_names(a) + joined for f in _shown(t) if _real(f)):
+            # dc-28, dc-29 (reviews v28, v30, GPT): the words of a name in a script written without spaces, run together
+            shown = [f for t in _person_names(a) + [f"{g} {f}" for g, f in _given_family(a)] for f in _shown(t)]
+            for form in (f for t in shown for f in [t, *_closed(t)] if _real(f)):
                 for w in WORD.findall(unicodedata.normalize("NFC", form)):
                     out |= _hidden_forms(w)
     return out
@@ -347,8 +372,10 @@ def _holds(text, hidden):
         letters = re.sub(r"\d+", "", w)
         if w in flat or (letters != w and len(letters) >= 3 and letters in flat):
             return True
-    folded = _fold_all(text or "")  # dc-25: a name in a script written without spaces, inside the text
-    return any(h in folded for h in flat if _unsegmented(h))
+    # dc-25: a name in a script written without spaces, inside the text; dc-29: and with the spaces or marks between
+    # such characters dropped
+    folded = _fold_all(text or "")
+    return any(h in f for h in flat if _unsegmented(h) for f in (folded, _GAP.sub("", folded)))
 
 
 def _redact(text, hidden):
@@ -401,12 +428,6 @@ def _name_key(text):
     return tuple(sorted(re.findall(r"[^\W_]+", _fold_all(text or ""))))
 
 
-def _joined(given, family):
-    """dc-28 (review v28, GPT): a given and a family name written in a script without spaces ("岚" + "波") are also the
-    name written whole, either way round ("岚波", "波岚": the record does not say which comes first); [] otherwise"""
-    return [f"{given}{family}", f"{family}{given}"] if _unsegmented(_fold(given + family)) else []
-
-
 def _given_family(person):
     """every GivenName and FamilyName side by side (under the person or under one of its elements, never a language's),
     as (given, family)"""
@@ -426,8 +447,8 @@ def _given_family(person):
 def _whole_names(person):
     """review v19 (both): the names a person is given, whole: every name element (_person_names) and, wherever a
     GivenName and a FamilyName sit side by side (under the person or under one of its elements, never a language's),
-    the two together ("Ayla" + "Quillon" is also "Ayla Quillon"; dc-28: "岚" + "波" also "岚波" and "波岚")"""
-    return list(_person_names(person)) + [x for g, f in _given_family(person) for x in (f"{g} {f}", *_joined(g, f))]
+    the two together ("Ayla" + "Quillon" is also "Ayla Quillon")"""
+    return list(_person_names(person)) + [f"{g} {f}" for g, f in _given_family(person)]
 
 
 def _credit_names(person):
@@ -445,16 +466,17 @@ def _credit_names(person):
             out.append(re.sub(r"\s+", " ", "".join(el.itertext())).strip())
         given = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "GivenName"]
         family = [re.sub(r"\s+", " ", "".join(c.itertext())).strip() for c in el if _local(c.tag) == "FamilyName"]
-        out.extend(x for g in given for f in family if g and f for x in (f"{g} {f}", *_joined(g, f)))  # dc-28
+        out.extend(f"{g} {f}" for g in given for f in family if g and f)
         todo.extend((c, lang) for c in el)
     return [x for x in out if _real(x)]
 
 
 def _anonymised_names(metadata):
     """review v18 (GPT): the name keys (_name_key) of every name of every person the record marks anonymised; review
-    v19 (both): whole names assembled from their parts too, each as written and as displayed (_shown)"""
+    v19 (both): whole names assembled from their parts too, each as written and as displayed (_shown); dc-29: and with
+    the words of a script written without spaces run together (_closed)"""
     return {k for a in _walk(metadata, "Actor") + _walk(metadata, "Contributor") if _is_anonymised(a)
-            for t in _whole_names(a) for f in _shown(t) for k in [_name_key(f), _bare_key(f)] if k}
+            for t in _whole_names(a) for x in _shown(t) for f in [x, *_closed(x)] for k in [_name_key(f), _bare_key(f)] if k}
 
 
 # dc-24: a title before a name and a degree after it, dropped for a second key, so "Dr Ayla Quillon" and "Ayla Quillon,
@@ -521,7 +543,7 @@ def _withheld(names, anon_names):
     """True when any of a person's names, as written or displayed, is an anonymised person's name, holds one whole
     (a title or suffix around it), or is held whole within one"""
     for c in names:
-        for f in _shown(c):
+        for f in [y for x in _shown(c) for y in [x, *_closed(x)]]:  # dc-29
             for k in (_name_key(f), _bare_key(f)):  # dc-24: bare of titles and degrees too
                 if k and (k in anon_names or any(_held_in(k, x) or _held_in(x, k) for x in anon_names)):
                     return True
