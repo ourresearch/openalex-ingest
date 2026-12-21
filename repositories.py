@@ -97,6 +97,7 @@ import xml.etree.ElementTree as ET
 
 from common import Base, LOGGER, S3_BUCKET, Session, db
 import croris
+import language_archive
 import nva
 import omega_psir
 
@@ -288,6 +289,11 @@ OMEGA_PSIR_ENDPOINTS = {
     "4yj2eirars8uc4fwxttz",  # SGH Warsaw School of Economics, cris.sgh.waw.pl/oai
     "ntgi5lhuodtpe4r2j5yi",  # Maria Curie-Sklodowska University, bazawiedzy.umcs.pl/oai
 }
+# The Language Archive (MPI for Psycholinguistics, archive.mpi.nl/oai2), harvested in metadata_prefix cmd: its oai_dc
+# names everyone in a recording as a contributor, children and parents beside the researcher, with no roles and no
+# session date. language_archive.normalise rewrites each CMD record into the Dublin Core Repo.py reads, with only the
+# people the record calls Researcher as creators (oxjob #3749).
+LANGUAGE_ARCHIVE_ENDPOINTS = {"vhz35xysfiosw3jk2ihs"}
 
 
 # Endpoints whose files go under held/<their usual folder>/, which nothing in production reads (a sibling of
@@ -295,7 +301,10 @@ OMEGA_PSIR_ENDPOINTS = {
 # to the usual folder; the endpoint stays here until its ongoing records pass the same check on their way in.
 # Project MUSE (094c7585538cba87263, oxjob #3127) was held from 8 to 18 Dec 2026 and released once walden stopped a MUSE
 # record from starting a work on its title alone (it binds by its page's DOI or the location matcher, or waits).
-HELD_ENDPOINTS = set()
+# The Language Archive (vhz35xysfiosw3jk2ihs, oxjob #3749) is held for its first harvest: night A plans every record's
+# work from exactly these files (oxjobs work/held_harvest.py), then `la_fold.py release` copies them to repositories/
+# and this set goes back to empty, so its daily records land as usual.
+HELD_ENDPOINTS = {"vhz35xysfiosw3jk2ihs"}
 HELD_S3_FOLDER = "held"
 
 
@@ -1266,8 +1275,11 @@ class EndpointHarvester:
             # attributes) is rewritten into the plain Dublin Core Repo.py reads; the rewrite's version joins the hash
             # so batches saved before it are written again rather than skipped.
             rewrite = self.state.id in OMEGA_PSIR_ENDPOINTS
+            # oxjob #3749: The Language Archive's CMD rewritten the same way, with its own version in the hash.
+            rewrite_cmd = self.state.id in LANGUAGE_ARCHIVE_ENDPOINTS
+            version = omega_psir.VERSION if rewrite else language_archive.VERSION if rewrite_cmd else ""
             content_hash = hashlib.md5(
-                ("".join(record_ids) + "".join(record_bodies) + (omega_psir.VERSION if rewrite else "")).encode()
+                ("".join(record_ids) + "".join(record_bodies) + version).encode()
             ).hexdigest()[:12]
             if folder is None:
                 folder = s3_folder(self.state)
@@ -1282,6 +1294,8 @@ class EndpointHarvester:
                     raise
 
             root = ET.Element('oai_records')
+            if rewrite_cmd:  # which rewrite wrote these records, for a check before they are released (oxjob #3749)
+                root.set('rewrite', language_archive.VERSION)
             unparsed = []
 
             for record in records:
@@ -1292,6 +1306,8 @@ class EndpointHarvester:
                     continue
                 if rewrite:
                     omega_psir.normalise(record_elem)
+                elif rewrite_cmd:
+                    language_archive.normalise(record_elem)
                 root.append(record_elem)
 
             if unparsed:
