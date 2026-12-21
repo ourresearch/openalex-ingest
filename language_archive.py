@@ -57,7 +57,11 @@ XML_LANG = "{http://www.w3.org/XML/1998/namespace}lang"
 
 # Joins each S3 file's content hash when its records were rewritten (repositories.py save_batch), so a batch saved
 # before a change to this rewrite is written again instead of skipped. Bump it when the rewrite changes.
-VERSION = "language-archive-dc-31"
+VERSION = "language-archive-dc-32"
+# dc-32: three studies carry the mark below though their own record hides no one (CREDITS_SOMEONE_BELOW): the archive credits
+# a person as Researcher in some of the study's sessions and marks the same person anonymised, as a speaker, an author or an
+# informant, in others. Each session keeps what the archive gives it; the study's byline is not made from them. The rest is
+# dc-31.
 # dc-31: a collection of one participant's sessions is often titled with that person's name, while each session in it
 # marks the person anonymised. The rewrite reads one record at a time and cannot see that, so the collections the 19 Dec
 # 2026 walk shows it for are listed here, by the start of the SHA-256 of their record id (never a name): each gets a
@@ -77,6 +81,7 @@ VERSION = "language-archive-dc-31"
 # (CreateWorksBaseBylines) never fills a study's byline from the records below it when the study's own record carries
 # it, so no name a study hides can reach its byline from one of its sessions. It carries the fact only, never a name.
 ANONYMISED_MARK = "participants: anonymised"
+CREDITS_SOMEONE_BELOW = frozenset("0e93f21b461e89d0 11114a3dac1bddf4 c4b5a64dccc4ca27".split())  # hashes as below
 NAMES_SOMEONE_BELOW = {
     "title": frozenset("""
 00aa853ad4b5331c 01bd5e1cf54b8bfe 02ac76bc62e2bf0d 0341bf4894dcece0 06378fdeb767f2ac 08ebea8c4027d98a
@@ -769,9 +774,10 @@ def normalise(record):
     digest = hashlib.sha256(rid.encode()).hexdigest()
     named = {f for f, listed in NAMES_SOMEONE_BELOW.items() if digest[:16] in listed}
     fields = [(f, [] if f in named else vals) for f, vals in fields]
-    # dc-26: the fact that the record hides someone, after the check above (a constant, which no hidden name can be part
+    # dc-26: the fact that the record hides someone (dc-32: or that a listed study's sessions do), after the check above (a constant, which no hidden name can be part
     # of the meaning of: it is written even when a hidden name is "Participants")
-    if anon or any(_is_anonymised(a) for a in _walk(metadata, "Actor") + _walk(metadata, "Contributor")):
+    if digest[:16] in CREDITS_SOMEONE_BELOW or anon or any(
+            _is_anonymised(a) for a in _walk(metadata, "Actor") + _walk(metadata, "Contributor")):
         fields = [(f, vals + [ANONYMISED_MARK]) if f == "relation" else (f, vals) for f, vals in fields]
     # reviews v15, v16 (GPT): every record left with no title it can show still gets one, so a later copy always
     # replaces the earlier one (walden drops an untitled record, which would leave the earlier copy, name and all, in

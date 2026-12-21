@@ -376,6 +376,27 @@ class Rewrite(unittest.TestCase):
         for field, hashes in L.NAMES_SOMEONE_BELOW.items():  # the real list: hashes only, nothing anyone can read
             self.assertTrue(hashes and all(re.fullmatch(r"[0-9a-f]{16}", h) for h in hashes), field)
 
+    def test_a_listed_study_carries_the_mark_that_keeps_its_byline_empty(self):
+        """dc-32: a study whose sessions credit a person whom other sessions of it hide as a speaker is on a list by the hash
+        of its record id (made-up ids here): it gets the mark, so the nightly never fills its byline from below, and keeps
+        everything else; an unlisted one gets none; a listed one that hides someone itself gets the mark once."""
+        ns = "http://www.clarin.eu/cmd/"
+        def rec(rid, actor=""):
+            return ET.fromstring(
+                f'<record xmlns="http://www.openarchives.org/OAI/2.0/"><header><identifier>{rid}</identifier>'
+                f'<datestamp>2024-01-01T00:00:00Z</datestamp></header><metadata><CMD xmlns="{ns}"><Header>'
+                '<MdSelfLink>hdl:1839/00-0000-0000-0001-2345-7</MdSelfLink></Header><Components><lat-corpus><Name>Coast</Name>'
+                f'<Title>Songs of the coast</Title>{actor}</lat-corpus></Components></CMD></metadata></record>')
+        a, b = "oai:www.mpi.nl:made_up_1", "oai:www.mpi.nl:made_up_2"
+        hidden = "<Actors><Actor><Name>Ayla</Name><Role>Speaker</Role><Anonymized>true</Anonymized></Actor></Actors>"
+        with mock.patch.object(L, "CREDITS_SOMEONE_BELOW", frozenset({hashlib.sha256(a.encode()).hexdigest()[:16]})):
+            got = [rec(a), rec(b), rec(a, hidden), rec(b, hidden)]
+            for r in got:
+                self.assertTrue(L.normalise(r))
+        self.assertEqual([dc(r, "relation") for r in got], [[L.ANONYMISED_MARK], [], [L.ANONYMISED_MARK], [L.ANONYMISED_MARK]])
+        self.assertEqual({tuple(dc(r, "title")) for r in got}, {("Songs of the coast",)})
+        self.assertTrue(all(re.fullmatch(r"[0-9a-f]{16}", h) for h in L.CREDITS_SOMEONE_BELOW) and len(L.CREDITS_SOMEONE_BELOW) == 3)
+
     def test_a_later_copy_that_drops_or_pseudonymises_the_name_still_replaces_the_first(self):
         """Review v16: the archive replaces the name with a pseudonym, or removes the person, and empties the title: the
         second copy is still titled, so it replaces the first; a fallback that would show a hidden name is not used."""
