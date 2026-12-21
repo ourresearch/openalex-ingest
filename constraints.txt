@@ -1,0 +1,35 @@
+# Running set of Heroku release v259 (Python 3.10), read from its slug 21 Dec 2026 (#1970 step 7): the Python 3.11 build
+# reinstalls these exact versions. Change a version here on purpose, never by accident.
+boto3==1.35.47
+botocore==1.35.99
+certifi==2026.11.20
+cffi==2.1.1
+charset_normalizer==3.5.3
+cryptography==43.0.3
+defusedxml==0.7.1
+elastic_transport==8.19.1
+elasticsearch==8.17.0
+et_xmlfile==2.0.0
+greenlet==3.5.6
+idna==3.22
+jmespath==1.1.0
+lxml==5.3.2
+numpy==2.2.6
+openpyxl==3.1.5
+pandas==2.2.3
+psycopg2==2.9.10
+pyarrow==17.0.0
+pycparser==3.11
+python_dateutil==2.9.0.post0
+pytz==2026.6
+requests==2.32.3
+s3transfer==0.10.4
+sentry_sdk==2.71.0
+shortuuid==1.0.13
+Sickle==0.7.0
+six==1.17.0
+SQLAlchemy==2.0.36
+tenacity==9.0.0
+typing_extensions==4.16.0
+tzdata==2026.6
+urllib3==2.8.0
