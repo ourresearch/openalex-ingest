@@ -2100,6 +2100,10 @@ class MySickle(Sickle):
     def harvest(self, **kwargs):
         if urlparse(self.endpoint).hostname in DAY_WINDOW_HOSTS:
             kwargs = day_window(kwargs)
+        # verb goes first: Greenstone 3 answers badVerb "Illegal OAI verb" to any query that doesn't start with it, resumption
+        # pages too, and Sickle puts it last (IB Digital, ibdigital.uib.es, 24 Dec 2026, oxjob #1287). OAI-PMH gives order no meaning.
+        if 'verb' in kwargs:
+            kwargs = {'verb': kwargs.pop('verb'), **kwargs}
         headers = self.request_headers()
         retry_wait = self.DEFAULT_RETRY_SECONDS
         attempt = 0

@@ -40,6 +40,34 @@ class OaiGetUrl(unittest.TestCase):
             R.MySickle("https://ijlsss.com/?ijlsss_oai=1").harvest(verb="Identify")
         self.assertEqual(seen, ["https://ijlsss.com/?ijlsss_oai=1&verb=Identify"])
 
+    def test_verb_goes_first_on_every_page(self):
+        """Greenstone 3 reads the verb only at the start of the query; Sickle puts it last (oxjob #1287)."""
+        record = (b'<record><header><identifier>%s</identifier><datestamp>2026-01-01</datestamp></header>'
+                  b'<metadata><dc><title>T</title></dc></metadata></record>')
+        pages = [b'<ListRecords>' + record % b'a:1' + b'<resumptionToken>t1</resumptionToken></ListRecords>',
+                 b'<ListRecords>' + record % b'a:2' + b'</ListRecords>']
+        seen = []
+
+        def answer(method, url, **kw):
+            seen.append(url)
+            r = resp(url)
+            r._content = XML.replace(b"<Identify/>", pages[len(seen) - 1])
+            return r
+
+        with patch.object(R, "_tls_tolerant_request", side_effect=answer), patch.object(R.host_rate_limiter, "pace"):
+            records = list(R.MySickle("https://h.example/oai", iterator=R.MyOAIItemIterator).ListRecords(
+                **{"metadataPrefix": "oai_dc", "from": "2026-01-01", "until": "2026-01-31", "set": "s"}))
+        self.assertEqual([r.header.identifier for r in records], ["a:1", "a:2"])
+        self.assertEqual(seen, ["https://h.example/oai?verb=ListRecords&metadataPrefix=oai_dc&from=2026-01-01&until=2026-01-31&set=s",
+                                "https://h.example/oai?verb=ListRecords&resumptionToken=t1"])
+
+    def test_verb_goes_first_in_a_post(self):
+        seen = []
+        with patch.object(R, "_tls_tolerant_request", side_effect=lambda m, url, **kw: seen.append(kw["data"]) or resp(url)), \
+                patch.object(R.host_rate_limiter, "pace"):
+            R.MySickle("https://h.example/oai", http_method="POST").harvest(metadataPrefix="oai_dc", verb="ListRecords")
+        self.assertEqual(list(seen[0]), ["verb", "metadataPrefix"])
+
 
 if __name__ == "__main__":
     unittest.main()
