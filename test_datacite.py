@@ -110,6 +110,61 @@ class DataCiteHarvestTest(unittest.TestCase):
         self.assertEqual(api.pulls["2026-11-15T10"], 2)
         self.assertEqual(set(s3_ids(self.s3)), {"10.1/a", "10.1/b"})
 
+    def short_page_api(self, records, short_pulls):
+        """Serves the hour in pages of 1000. DataCite's fault: a page asked for the nth time (n in short_pulls[offset])
+        drops 172 records from its middle and, being under the page size, comes without a next link."""
+        asked = []
+
+        def api(url, params=None):
+            if params:   # count
+                return {"meta": {"total": len(records)}}
+            offset = int(url.split("page[cursor]=")[1].split("&")[0]) - 1
+            asked.append(offset)
+            page = records[offset:offset + 1000]
+            if asked.count(offset) in short_pulls.get(offset, ()):
+                page = page[:300] + page[472:]
+            links = {"next": f"x?page[cursor]={offset + 1001}&q"} if len(page) == 1000 else {}
+            return {"meta": {"total": len(records)}, "links": links,
+                    "data": [work(d, "2026-12-24T20:11:10Z") for d in page]}
+        return api, asked
+
+    def test_short_page_is_asked_for_again_and_the_hour_goes_on(self):
+        records = [f"10.1/A{i:04d}" for i in range(3500)]
+        api, asked = self.short_page_api(records, {1000: (1, 2), 2000: (1,)})
+        self.run_hours(api, datetime.datetime(2026, 12, 24, 20, tzinfo=UTC), datetime.datetime(2026, 12, 24, 21, tzinfo=UTC))
+        self.assertEqual(asked, [0, 1000, 1000, 1000, 2000, 2000, 3000])   # never back to page 1
+        self.assertEqual(sorted(s3_ids(self.s3)), records)   # each record written once
+        self.assertEqual(json.loads(self.s3.objects[D.CHECKPOINT_KEY])["next_hour"], "2026-12-24T21")
+
+    def test_partial_answers_to_one_page_are_not_added_up(self):
+        """B leaves the hour between two short answers, A B E then A C E: together four ids, as many as DataCite now
+        counts (A C D E), but D is missing. Only a whole answer may end the hour."""
+        answers = [("ABE", 5), ("ACE", 4), ("ACDE", 4)]
+
+        def api(url, params=None):
+            if params:   # count
+                return {"meta": {"total": 4}}
+            page, total = answers.pop(0)
+            return {"meta": {"total": total}, "links": {}, "data": [work(d, "2026-12-24T20:11:10Z") for d in page]}
+        self.run_hours(api, datetime.datetime(2026, 12, 24, 20, tzinfo=UTC), datetime.datetime(2026, 12, 24, 21, tzinfo=UTC))
+        self.assertEqual(answers, [])
+        self.assertEqual(sorted(s3_ids(self.s3)), ["A", "C", "D", "E"])
+
+    def test_one_low_count_does_not_end_the_hour(self):
+        records = [f"10.1/{i:04d}" for i in range(2500)]
+        page_api, asked = self.short_page_api(records, {1000: (1,)})
+        api = lambda url, params=None: {"meta": {"total": 1500}} if params else page_api(url)
+        self.run_hours(api, datetime.datetime(2026, 12, 24, 20, tzinfo=UTC), datetime.datetime(2026, 12, 24, 21, tzinfo=UTC))
+        self.assertEqual(sorted(s3_ids(self.s3)), records)
+
+    def test_page_that_stays_short_restarts_the_hour_then_fails(self):
+        records = [f"10.1/{i:04d}" for i in range(2500)]
+        api, asked = self.short_page_api(records, {1000: range(1, 100)})
+        with self.assertRaisesRegex(RuntimeError, "got 1828 of 2500"):
+            self.run_hours(api, datetime.datetime(2026, 12, 24, 20, tzinfo=UTC), datetime.datetime(2026, 12, 24, 21, tzinfo=UTC))
+        self.assertEqual(asked, ([0] + [1000] * D.PAGE_ATTEMPTS) * D.HOUR_ATTEMPTS)
+        self.assertNotIn(D.CHECKPOINT_KEY, self.s3.objects)
+
     def test_checkpoint_stops_at_the_hour_that_failed(self):
         api = FakeDataCite({"10.1/a": "2026-11-15T10:05:00Z", "10.1/b": "2026-11-15T11:05:00Z"},
                            fail_hours={"2026-11-15T11"})

@@ -44,6 +44,7 @@ HOUR = datetime.timedelta(hours=1)
 LOCK_STALE = datetime.timedelta(minutes=20)
 ALERT_BEHIND = datetime.timedelta(hours=36)
 HOUR_ATTEMPTS = 3
+PAGE_ATTEMPTS = 6   # 25 Dec 2026: about 1 page in 6 came back short, and full when asked for again
 RECHECK_DAYS = (7, 30, 90)   # 16 Nov 2026: none missing 1-7 days back, 3 at 14 days, 7 at 28, 332 at 42
 
 s3 = boto3.client("s3")
@@ -102,19 +103,32 @@ def write_json(key, value):
 
 
 def pull_hour_once(hour, on_page):
+    """Write every record of the hour, page by page; return how many, and DataCite's count. DataCite sometimes drops
+    records from a page, and gives no next link on any page under BATCH_SIZE, so a short page mid-hour looks like the
+    end. While we hold fewer than the count, drop that page and ask for it again (oxjob #1116)."""
     query = window(hour, hour + HOUR - datetime.timedelta(seconds=1))
     url = f"{BASE_URL}?page[cursor]=1&page[size]={BATCH_SIZE}&query={query}&{PARAMS}"
-    fetched, batch_number = 0, 0
-    while url:
+    fetched, batch_number, attempt = 0, 0, 1
+    while True:
         data = get_json(url)
+        on_page()
         works = data.get("data", [])
+        next_url = data.get("links", {}).get("next")
+        if not next_url:
+            total = max(data.get("meta", {}).get("total", 0), count(query))
+            if fetched + len(works) < total and attempt < PAGE_ATTEMPTS:
+                LOGGER.warning(f"Hour {fmt_hour(hour)} stopped at {fetched + len(works)} of {total}; "
+                               "asking for that page again.")
+                time.sleep(10 * attempt)
+                attempt += 1
+                continue
         if works:
             batch_number += 1
             write_batch(hour, f"batch_{hour:%H}_{batch_number}", works)
             fetched += len(works)
-        on_page()
-        url = data.get("links", {}).get("next")
-    return fetched, count(query)
+        if not next_url:
+            return fetched, total
+        url, attempt = next_url, 1
 
 
 def pull_hour(hour, on_page):
