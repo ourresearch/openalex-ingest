@@ -1586,16 +1586,23 @@ class MyOAIItemIterator(OAIItemIterator):
         return True
 
     def _get_record(self, identifier):
-        """The <record> element GetRecord answers with, or None when it answers HTTP 500, an OAI error or another record."""
+        """The <record> element GetRecord answers with, or None when the server says it can't serve it: HTTP 500 or an OAI
+        error. Any other answer fails the walk."""
         ns = './/' + self.sickle.oai_namespace
         try:
-            record = self.sickle.harvest(verb='GetRecord', identifier=identifier,
-                                         metadataPrefix=self.params.get('metadataPrefix')).xml.find(ns + self.element)
+            answer = self.sickle.harvest(verb='GetRecord', identifier=identifier,
+                                         metadataPrefix=self.params.get('metadataPrefix')).xml
         except requests.exceptions.HTTPError as e:
             if getattr(e.response, 'status_code', None) != 500:
                 raise
             return None
-        return record if record is not None and record.findtext(ns + 'identifier') == identifier else None
+        if answer.find(ns + 'error') is not None:
+            return None
+        record = answer.find(ns + self.element)
+        if record is None or record.findtext(ns + 'identifier') != identifier:
+            raise requests.exceptions.ConnectionError(f"{self.sickle.endpoint}: GetRecord of {identifier} gave another record, "
+                                                      f"or none (oxjob #4026)")
+        return record
 
     def _ids(self, response):
         """The identifiers on a list page of either verb, in order."""
@@ -1605,7 +1612,7 @@ class MyOAIItemIterator(OAIItemIterator):
     def _read_bad_ojs_page(self):
         """_read_bad_page for OJS (see OJS_TOKEN_RE): walk ListIdentifiers with this walk's own arguments to the page that holds
         the place this walk has reached, read the identifiers from there to that page's end one by one, and go on by pages
-        from its token. False unless both lists have the same size and agree on the record before that place."""
+        from its token. False unless both lists have the same size and agree on the page before that place."""
         bad = self.resumption_token
         size = str(bad.complete_list_size or '') if bad else ''
         if (not bad or not OJS_TOKEN_RE.match(bad.token or '') or self.verb != 'ListRecords'
@@ -1624,7 +1631,7 @@ class MyOAIItemIterator(OAIItemIterator):
                 if getattr(e.response, 'status_code', None) != 500:
                     raise
                 return False
-            last, listed = listed[-1:], self._ids(page)
+            earlier, listed = listed, self._ids(page)
             token = page.xml.find('.//' + self.sickle.oai_namespace + 'resumptionToken')
             if (not listed or None in listed
                     or (token is not None and (token.get('completeListSize'), token.get('cursor')) != (size, str(start)))):
@@ -1637,7 +1644,8 @@ class MyOAIItemIterator(OAIItemIterator):
                 break  # `listed` is the page after ours, for _check_join
             if end > self._seen:
                 skip = self._seen - start
-                if (listed[skip - 1:skip] if skip else last) != before[-1:] or len(listed) - skip > MAX_ONE_BY_ONE:
+                same = (earlier + listed[:skip])[-len(before):]  # the page before the bad one, as this list has it
+                if same != before[-len(same):] or len(listed) - skip > MAX_ONE_BY_ONE:
                     return False
                 found = page, listed[skip:]
                 if not more:
@@ -1661,7 +1669,8 @@ class MyOAIItemIterator(OAIItemIterator):
                for r in self.oai_response.xml.iterfind('.//' + self.sickle.oai_namespace + self.element)]
         more = bool(self.resumption_token and (self.resumption_token.token or '').strip())
         n = min(len(got), len(listed))
-        if not got or got[:n] != listed[:n] or more != (self._seen + len(got) < size):
+        end = self._seen + len(got)
+        if not got or got[:n] != listed[:n] or end > size or more != (end < size):
             raise requests.exceptions.ConnectionError(
                 f"{self.sickle.endpoint}: the list doesn't go on at record {self._seen} after a page read one by one "
                 f"(oxjob #4026)")

@@ -127,9 +127,9 @@ class BadPage(unittest.TestCase):
         self.assertIsNone(error)
         self.assertEqual(got, [i for i in range(450) if i not in bad])
 
-    def assertFails(self, server, records):
+    def assertFails(self, server, records, kind=R.requests.exceptions.HTTPError):
         got, error = walk(server)
-        self.assertIsInstance(error, R.requests.exceptions.HTTPError)
+        self.assertIsInstance(error, kind)
         self.assertEqual(len(got), records)
 
     def test_identifiers_fail_too_so_the_walk_fails(self):
@@ -176,7 +176,7 @@ class BadPage(unittest.TestCase):
         for replay, n in ((True, 250), (True, 300), (False, 450)):  # 300: a replayed page would just fill the list's end
             server = Confused(n, bad=[220])
             server.replay = replay
-            self.assertFails(server, 200)
+            self.assertFails(server, 200, *([] if replay else [R.requests.exceptions.ConnectionError]))
 
     def test_too_many_bad_pages_fail_the_walk(self):
         class NoLists(FakeDSpace):  # every record answers alone, no list page after the first does
@@ -239,6 +239,7 @@ class BadOjsPage(unittest.TestCase):
         extra = "<header><identifier>oai:x:450</identifier></header></ListIdentifiers>"
         for old, new, id_page in (('completeListSize="450"', 'completeListSize="451"', 250), ('cursor="0"', 'cursor="7"', 250),
                                   ("oai:x:199<", "oai:x:9999<", 250), ("oai:x:199<", "oai:x:9999<", 5000),
+                                  ("oai:x:120<", "oai:x:9999<", 150), ("oai:x:160<", "oai:x:9999<", 150),
                                   ("</header>", "</header><header/>", 250), ("</header>", "</header><header/>", 5000),
                                   ("</ListIdentifiers>", extra, 250), ("</ListIdentifiers>", extra, 5000)):
             with self.subTest(new=new, id_page=id_page):  # 5000: one page with no token, only its length says it's too long
@@ -255,6 +256,9 @@ class BadOjsPage(unittest.TestCase):
         shifted = lambda body: server.page("ListRecords", 249)[1].replace('cursor="249"', 'cursor="250"')  # noqa: E731
         for other in (shifted, lambda body: server.page("ListIdentifiers", 250)[1], lambda body: server.page("ListRecords", 0)[1],
                       lambda body: '<error code="noRecordsMatch">none</error>',
+                      lambda body: server.page("ListRecords", 250)[1].replace("</ListRecords>", "".join(
+                          f"<record><header><identifier>oai:x:{i}</identifier></header></record>" for i in range(350, 1001))
+                          + "</ListRecords>"),  # one record more than the list's size
                       lambda body: body[:body.index("<resumptionToken")] + "</ListRecords>"):  # ends there, 650 short
             server = FakeOjs(1000, bad=[220])
             server.change = after_ids(other)
@@ -282,6 +286,13 @@ class BadOjsPage(unittest.TestCase):
                 self.assertIsInstance(error, R.requests.exceptions.HTTPError)
                 got, error = walk(server(n, bad=[200]), **args)
                 self.assertEqual((got, error), ([i for i in range(n) if i != 200], None))
+
+    def test_a_record_the_server_disowns_is_left_out_and_a_wrong_one_fails_the_walk(self):
+        def answer(other):
+            return lambda q, status, body: (200, other) if q.get("identifier") == "oai:x:210" else (status, body)
+        self.assertReads(FakeOjs(450, bad=[250], change=answer('<error code="idDoesNotExist">no</error>')), [210, 250])
+        for other in ("", "<GetRecord><record><header><identifier>oai:x:1</identifier></header></record></GetRecord>"):
+            self.assertFails(FakeOjs(450, bad=[250], change=answer(other)), 200, R.requests.exceptions.ConnectionError)
 
     def test_too_many_records_to_ask_for_singly_fails_the_walk(self):
         self.assertFails(FakeOjs(R.MAX_ONE_BY_ONE + 201, bad=[250], id_page=5000), 200)
