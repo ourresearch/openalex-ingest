@@ -3,6 +3,7 @@
 No network, S3 or database."""
 import hashlib
 import os
+import re
 import unittest
 from unittest.mock import patch
 
@@ -225,6 +226,8 @@ class BadOjsPage(unittest.TestCase):
                 bad = [b for b in bad if 100 <= b < n]
                 with self.subTest(n=n, bad=bad):
                     self.assertReads(FakeOjs(n, bad=bad), bad)
+                    self.assertReads(FakeOjs(n, bad=bad, change=lambda q, status, body: (  # a list's end may have no token
+                        status, re.sub(r"<resumptionToken[^>]*/>", "", body))), bad)
             self.assertReads(FakeOjs(n, bad=[120], id_page=5000), [120])  # every identifier on one page, with no token
 
     def test_a_bad_first_page_fails_as_before(self):
@@ -233,9 +236,13 @@ class BadOjsPage(unittest.TestCase):
     def test_the_identifier_list_must_be_this_list(self):
         def swap(old, new):
             return lambda q, status, body: (status, body.replace(old, new) if q["verb"] == "ListIdentifiers" else body)
-        for old, new in (('completeListSize="450"', 'completeListSize="451"'), ("oai:x:199<", "oai:x:9999<"),
-                         ('cursor="0"', 'cursor="7"'), ("</header>", "</header><header/>")):
-            self.assertFails(FakeOjs(450, bad=[250], change=swap(old, new)), 200)
+        extra = "<header><identifier>oai:x:450</identifier></header></ListIdentifiers>"
+        for old, new, id_page in (('completeListSize="450"', 'completeListSize="451"', 250), ('cursor="0"', 'cursor="7"', 250),
+                                  ("oai:x:199<", "oai:x:9999<", 250), ("oai:x:199<", "oai:x:9999<", 5000),
+                                  ("</header>", "</header><header/>", 250), ("</header>", "</header><header/>", 5000),
+                                  ("</ListIdentifiers>", extra, 250), ("</ListIdentifiers>", extra, 5000)):
+            with self.subTest(new=new, id_page=id_page):  # 5000: one page with no token, only its length says it's too long
+                self.assertFails(FakeOjs(450, bad=[250], id_page=id_page, change=swap(old, new)), 200)
         self.assertFails(FakeOjs(450, bad=[250], change=lambda q, status, body: (
             (500, "") if q["verb"] == "ListIdentifiers" else (status, body))), 200)
 
@@ -245,8 +252,10 @@ class BadOjsPage(unittest.TestCase):
                 joined = q["verb"] == "ListRecords" and server.kept.get(q.get("resumptionToken")) == 250
                 return (200, other(body)) if joined else (status, body)
             return change
-        for other in (lambda body: body.replace('cursor="250"', 'cursor="200"'), lambda body: server.page("ListIdentifiers", 250)[1],
-                      lambda body: '<error code="noRecordsMatch">none</error>', lambda body: server.page("ListRecords", 0)[1]):
+        shifted = lambda body: server.page("ListRecords", 249)[1].replace('cursor="249"', 'cursor="250"')  # noqa: E731
+        for other in (shifted, lambda body: server.page("ListIdentifiers", 250)[1], lambda body: server.page("ListRecords", 0)[1],
+                      lambda body: '<error code="noRecordsMatch">none</error>',
+                      lambda body: body[:body.index("<resumptionToken")] + "</ListRecords>"):  # ends there, 650 short
             server = FakeOjs(1000, bad=[220])
             server.change = after_ids(other)
             got, error = walk(server, set="s")
@@ -263,8 +272,19 @@ class BadOjsPage(unittest.TestCase):
         for first in [3, *range(6, len(whole.calls) + 1)]:  # down for good, from any call on
             self.assertFails(FakeOjs(450, bad=[250], id_page=500, down=range(first, 10_000)), 200)
         got, error = walk(FakeOjs(450, bad=[250], id_page=500, down=range(20, 27)), set="s")  # down for two records: asked again
-        self.assertIsNone(error)
-        self.assertEqual(sorted(got), [i for i in range(450) if i != 250])
+        self.assertEqual((got, error), ([i for i in range(450) if i != 250], None))
+
+    def test_an_outage_on_a_short_last_page_loses_nothing(self):
+        for server, args in ((FakeOjs, {"set": "s"}), (FakeDSpace, {})):  # calls 1-2 are good pages, 3-5 tries, 6 identifiers
+            for n in (201, 203):
+                got, error = walk(server(n, bad=[200], down=range(7, 10_000)), **args)
+                self.assertEqual(got, list(range(200)))
+                self.assertIsInstance(error, R.requests.exceptions.HTTPError)
+                got, error = walk(server(n, bad=[200]), **args)
+                self.assertEqual((got, error), ([i for i in range(n) if i != 200], None))
+
+    def test_too_many_records_to_ask_for_singly_fails_the_walk(self):
+        self.assertFails(FakeOjs(R.MAX_ONE_BY_ONE + 201, bad=[250], id_page=5000), 200)
 
     def test_more_than_a_few_bad_records_fail_the_walk(self):
         most = R.MAX_LOST_ON_A_WALK
