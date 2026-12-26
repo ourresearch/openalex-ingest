@@ -217,6 +217,24 @@ class DataCiteHarvestTest(unittest.TestCase):
         self.assertTrue(cut["done"])
         self.assertEqual(ids, {d.lower() for d in records})
 
+    def test_listing_with_many_short_pages_finishes(self):
+        records = [f"10.1/a{i:04d}" for i in range(5500)]
+        api, asked = self.short_page_api(records, {0: (1,), 1000: (1, 2), 3000: (1,), 4000: (1, 2)})
+        with patch.object(D, "get_json", api):
+            ids = D.listed_ids(datetime.datetime(2026, 11, 26, tzinfo=UTC))
+        self.assertEqual(asked, [0, 0, 1000, 1000, 1000, 2000, 3000, 3000, 4000, 4000, 4000, 5000])
+        self.assertEqual(ids, set(records))
+
+    def test_listing_page_that_stays_short_fails(self):
+        records = [f"10.1/{i:04d}" for i in range(2500)]
+        api, asked = self.short_page_api(records, {1000: range(1, 100)})
+        waits = []
+        with patch.object(D, "get_json", api), patch.object(D.time, "sleep", waits.append):
+            with self.assertRaisesRegex(RuntimeError, "DataCite listing of 2026-11-26 came back short: 1828 of 2500"):
+                D.listed_ids(datetime.datetime(2026, 11, 26, tzinfo=UTC))
+        self.assertEqual(asked, [0] + [1000] * D.PAGE_ATTEMPTS)
+        self.assertEqual(waits, [10 * n for n in range(1, D.PAGE_ATTEMPTS)])
+
     def test_one_failed_recheck_day_does_not_stop_the_others(self):
         done = []
 
