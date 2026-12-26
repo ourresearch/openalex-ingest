@@ -34,13 +34,14 @@ LOGGER = logging.getLogger('openalex-ingest')  # common.py's logger, without imp
 
 RSYNC_URL = "rsync://rsync.repec.org/RePEc-AMF/"
 AMF = "{http://amf.openlib.org}"
-# Archives whose works reach OpenAlex from their own source: HAL, which it harvests, and publishers that register their
-# works with Crossref (on 26 Dec 2026, 95% or more of the 1,000+ RePEc records held from each sat on a Crossref work).
-# RePEc's copy adds nothing there, and makes duplicates: a Springer or Palgrave chapter comes with no DOI, the book's
-# address and a title like "Introduction".
-SKIP_ARCHIVES = ("hal", "aac", "ajp", "bhx", "bla", "bpj", "cje", "cog", "dem", "ekm", "eur", "gam", "hin", "hop", "ibn",
-                 "ier", "jda", "jfr", "kap", "mcb", "mes", "mth", "ntj", "oup", "pal", "plo", "rbs", "rfa", "rje", "rnd",
-                 "sae", "spr", "src", "taf", "tpr", "uwp", "wly", "wsi", "zib")
+# Archives whose works reach OpenAlex from their own source: HAL and arXiv, which it harvests, and publishers that
+# register their works with Crossref (26 Dec 2026: 95% or more of the RePEc records matched to a work sat on one Crossref
+# describes; Cambridge 91%). RePEc's copy adds next to nothing there, and makes duplicates: a Springer or Palgrave chapter
+# comes with no DOI, the book's address and a title like "Introduction"; a Cambridge or Chicago book without its subtitle.
+SKIP_ARCHIVES = ("hal", "arx", "aac", "ajn", "ajp", "bhx", "bla", "bpj", "caa", "cje", "cog", "cup", "dbk", "dem",
+                 "eee", "ekm", "eme", "epw", "eur", "gam", "gvu", "hin", "hop", "ibn", "ier", "inm", "jda", "jfr",
+                 "jns", "kap", "mcb", "mes", "mth", "nat", "now", "ntj", "oup", "pal", "plo", "rbs", "rfa", "rje",
+                 "rnd", "sae", "spr", "src", "ssi", "taf", "tpr", "ucp", "uwp", "vrs", "wly", "wsi", "zib")
 CHUNK = 10_000  # files fetched at a time
 IO_TIMEOUT = 600  # seconds of silence before rsync gives up
 MAX_SKIPPED = 0.01  # a chunk fails when more than this share of its files is missing or won't parse (min 10)
