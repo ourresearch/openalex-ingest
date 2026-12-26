@@ -100,6 +100,7 @@ import croris
 import language_archive
 import nva
 import omega_psir
+import repec
 
 
 # =============================================================================
@@ -346,8 +347,11 @@ NVA_SEARCH_ENDPOINTS = {"nva_sikt", "nva_sikt_non_thesis"}
 # have the whole byline and the DOI that its OAI feed's CERIF lacks (croris.py, oxjob #2941). Records land as oai_dc under
 # repositories/.
 CRORIS_ENDPOINTS = {"croris_crosbi"}
-# Endpoints read from an API in place of OAI ListRecords: their readers walk a window themselves, never in pieces.
-API_READ_ENDPOINTS = NVA_SEARCH_ENDPOINTS | CRORIS_ENDPOINTS
+# RePEc read from its rsync file server: its OAI server has been down since June 2025 (repec.py, oxjob #2571). Records
+# land as oai_dc under repositories/.
+REPEC_ENDPOINTS = {"8da803012a7aa37d990"}
+# Endpoints read from elsewhere in place of OAI ListRecords: their readers walk a window themselves, never in pieces.
+API_READ_ENDPOINTS = NVA_SEARCH_ENDPOINTS | CRORIS_ENDPOINTS | REPEC_ENDPOINTS
 # Smaller S3 batches where records are big: the buffer holds parsed records, and a HAL TEI record is
 # ~26 KB of XML (oxjob #1588).
 BATCH_SIZE_BY_ENDPOINT = {"hal_tei": 1000}
@@ -1016,6 +1020,9 @@ class EndpointHarvester:
                 records = croris.CrorisRecords(first=first, last=None if first_harvest else last,
                                                deadline=deadline, deadline_error=FirstHarvestDeadline)
                 self.metrics.total_records = records.total
+            elif self.state.id in REPEC_ENDPOINTS:
+                records = repec.RepecRecords(first=first, last=last)
+                self.metrics.total_records = records.total
             else:
                 my_sickle = _get_my_sickle(self.state.pmh_url, metrics_logger=self.metrics,
                                            fetch_via_zyte=bool(self.state.fetch_via_zyte),
@@ -1054,7 +1061,7 @@ class EndpointHarvester:
             records_saved = 0
             records_set_aside = 0
 
-            # API readers (nva.py, croris.py) are generators: one that raises is finished, and _iter_records_safe
+            # API readers (nva.py, croris.py, repec.py) are generators: one that raises is finished, and _iter_records_safe
             # would skip the error as one malformed record and then read the end of the feed (oxjob #2941).
             listed = records if self.state.id in API_READ_ENDPOINTS else self._iter_records_safe(records)
             if self.state.id in CARRYOVER_ENDPOINTS:
@@ -1395,6 +1402,8 @@ class EndpointHarvester:
 
     def detect_date_format(self):
         """Detect if the repository requires a full timestamp format or just 'YYYY-MM-DD'."""
+        if self.state.id in REPEC_ENDPOINTS:
+            return '%Y-%m-%d'  # its OAI server is down: nothing to ask
         try:
             my_sickle = _get_my_sickle(self.state.pmh_url, timeout=(10, READ_TIMEOUT),
                                        fetch_via_zyte=bool(self.state.fetch_via_zyte),
