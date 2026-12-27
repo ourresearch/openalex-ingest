@@ -1,5 +1,6 @@
 """Discover Wellcome's current workbook; run with python -m wellcome_awards."""
 from datetime import datetime
+import json
 from pathlib import Path
 from urllib.parse import urljoin, urlparse, unquote
 
@@ -29,13 +30,45 @@ def discover_xlsx(page, base_url):
     return candidates.pop()
 
 
+LOCATION_COLUMNS = {
+    "Internal ID": "internal_id",
+    "Does organisation receive funding from award?": "funded",
+    "Recipient Org:Name": "name",
+    "Recipient Org:City": "city",
+    "Recipient Org:Country": "country",
+}
+
+
+def additional_locations(sheets):
+    """The Additional Location Data sheet -> {grant reference: [{funded, name, city, country}, ...]}, every row, sheet order.
+
+    funded is Wellcome's own "Yes"/"No". Matched by part of the sheet's name: it reads "# Additional Location Data".
+    A missing sheet, changed columns or another funded value stops the run, like a changed main sheet."""
+    names = [n for n in sheets if "additional location" in n.lower()]
+    if len(names) != 1:
+        raise ValueError(f"Expected one Additional Location Data sheet, found {names} in {list(sheets)}")
+    df = sheets[names[0]].rename(columns=lambda c: str(c).strip())
+    if set(df.columns) != set(LOCATION_COLUMNS):
+        raise ValueError(f"Wellcome Additional Location Data columns changed: {list(df.columns)}")
+    df = df.rename(columns=LOCATION_COLUMNS).dropna(how="all")
+    df = df.apply(lambda col: col.str.strip())
+    funded = set(df["funded"].dropna()) - {"Yes", "No"}
+    if funded or df["funded"].isna().any() or df["internal_id"].isna().any():
+        raise ValueError(f"Wellcome Additional Location Data: blank grant or funded cell, or a new funded value {sorted(funded)}")
+    df = df.astype(object).where(df.notna(), None)
+    grants = {}
+    for row in df[list(LOCATION_COLUMNS.values())].to_dict("records"):
+        grants.setdefault(row.pop("internal_id"), []).append(row)
+    return grants
+
+
 def process_xlsx(xlsx_path: Path, output_dir: Path) -> Path:
     """
     Process the Wellcome Trust XLSX into a parquet file.
 
     The XLSX has two sheets:
-    - Main Grant List (we use this)
-    - Additional Location Data (for multi-site grants)
+    - Main Grant List: one output row per grant
+    - Additional Location Data (for multi-site grants): additional_locations_json on the grant's row, [] when it has none
 
     Args:
         xlsx_path: Path to the downloaded XLSX
@@ -49,7 +82,9 @@ def process_xlsx(xlsx_path: Path, output_dir: Path) -> Path:
     print(f"{'='*60}")
 
     print(f"  [READ] {xlsx_path.name} - Main Grant List")
-    df = pd.read_excel(xlsx_path, sheet_name=0, dtype=str, engine='openpyxl')
+    sheets = pd.read_excel(xlsx_path, sheet_name=None, dtype=str, engine='openpyxl')
+    df = next(iter(sheets.values()))
+    locations = additional_locations(sheets)
 
     print(f"  Total rows: {len(df):,}")
     print(f"  Columns: {list(df.columns)[:10]}...")
@@ -151,6 +186,12 @@ def process_xlsx(xlsx_path: Path, output_dir: Path) -> Path:
     df = df.drop_duplicates(subset=['grant_ref'], keep='first')
     print(f"  Removed {original_count - len(df):,} duplicates")
     print(f"  Unique grants: {len(df):,}")
+
+    unknown = set(locations) - set(df['grant_ref'])
+    if unknown:
+        raise ValueError(f"Additional Location Data names {len(unknown)} grants the main sheet lacks: {sorted(unknown)[:5]}")
+    df['additional_locations_json'] = [json.dumps(locations.get(ref, []), ensure_ascii=False) for ref in df['grant_ref']]
+    print(f"  Additional locations: {sum(map(len, locations.values())):,} rows on {len(locations):,} grants")
 
     df['ingested_at'] = datetime.utcnow().strftime('%Y-%m-%d %H:%M:%S')
 

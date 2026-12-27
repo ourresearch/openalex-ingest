@@ -75,20 +75,36 @@ class FetchTests(unittest.TestCase):
 
     def test_wellcome_citable_ids_and_deduplication(self):
         # Use the complete legacy source contract plus the columns transformed by the port.
-        columns = [n for n in WELLCOME_SCHEMA.names if n not in {'grant_ref', 'ingested_at'}]
+        columns = [n for n in WELLCOME_SCHEMA.names if n not in {'grant_ref', 'ingested_at', 'additional_locations_json'}]
         frame = pd.DataFrame([{c: None for c in columns} for _ in range(21)])
         frame['internal_id'] = [f'{100000+i}/Z/24/Z' for i in range(20)] + ['100000/Z/24/Z']
         frame['identifier_360g'] = frame['internal_id'].str.replace('/', '_', regex=False).radd('360G-Wellcome-')
         frame.loc[1, 'internal_id'] = None
         frame['amount'] = '1,234.50'
         frame['start_date'] = '2024-01-02'
-        with tempfile.TemporaryDirectory() as tmp, patch.object(pd, 'read_excel', return_value=frame):
+        more = pd.DataFrame([['100000/Z/24/Z', 'Yes', ' Institute, Harare', 'Harare', 'Zimbabwe'],
+                             ['100000/Z/24/Z', 'No', 'Unpaid Site', None, 'Kenya']], columns=list(wellcome_awards.LOCATION_COLUMNS))
+        sheets = {'Main Grant List': frame, '# Additional Location Data': more}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(pd, 'read_excel', side_effect=lambda *a, **k: dict(sheets)):
             out = wellcome_awards.process_xlsx(Path(tmp) / 'source.xlsx', Path(tmp))
             table = pq.read_table(out)
             self.assertTrue(table.schema.equals(WELLCOME_SCHEMA, check_metadata=False))
             self.assertEqual(table.num_rows, 20)
             self.assertEqual(table['grant_ref'][1].as_py(), '100001/Z/24/Z')
             self.assertEqual(table['amount'][0].as_py(), 1234.5)
+            # the second sheet's rows ride on their grant, unfunded ones too; a grant without any has an empty list (#4091)
+            found = [json.loads(v) for v in table['additional_locations_json'].to_pylist()]
+            self.assertEqual(found[0], [
+                {'funded': 'Yes', 'name': 'Institute, Harare', 'city': 'Harare', 'country': 'Zimbabwe'},
+                {'funded': 'No', 'name': 'Unpaid Site', 'city': None, 'country': 'Kenya'}])
+            self.assertEqual(found[1:], [[]] * 19)
+            for broken in (None, more.rename(columns={'Recipient Org:Country': 'Country'}), more.replace('No', 'Maybe'),
+                           more.replace('100000/Z/24/Z', '999999/Z/24/Z')):       # gone, renamed, a new value, an unknown grant
+                sheets['# Additional Location Data'] = broken
+                if broken is None:
+                    del sheets['# Additional Location Data']
+                with self.assertRaises(ValueError):
+                    wellcome_awards.process_xlsx(Path(tmp) / 'source.xlsx', Path(tmp))
 
     def test_shrink_guard_and_failed_baseline_reads(self):
         import pyarrow as pa

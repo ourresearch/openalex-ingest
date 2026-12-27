@@ -86,6 +86,7 @@ WELLCOME_SCHEMA = pa.schema([
     ('funding_org_id', pa.string()),
     ('grant_ref', pa.string()),
     ('ingested_at', pa.string()),
+    ('additional_locations_json', pa.string()),   # the second sheet's rows for the grant (oxjob #4091)
 ])
 
 CORDIS_SCHEMA = pa.schema([

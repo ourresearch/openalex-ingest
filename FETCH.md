@@ -22,6 +22,8 @@ Each ZIP is deleted after its records are written; no JSON extraction or raw cac
 Wellcome discovers one grants XLSX link from https://wellcome.org/research-funding/funding-portfolio.
 Missing, ambiguous, or off-host workbook links fail; there is no old-URL fallback.
 Wellcome retains Internal ID grant_ref, fallback, date/amount conversion and deduplication.
+Wellcome's second sheet, "# Additional Location Data", rides on each grant as additional_locations_json: every row,
+[{funded, name, city, country}], [] when it has none (oxjob #4091). walden's CreateWellcomeRecipients reads it.
 Production column order and Arrow types are frozen in award_schemas.py.
 New populated NSF null-only fields or changed Wellcome columns fail for review.
 NSF keeps the awardee (inst block) as awardee_name / awardee_country_name next to perf_inst's place of
