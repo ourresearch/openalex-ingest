@@ -1,14 +1,19 @@
 """Fetch the full NSF bulk release; run with python -m nsf_awards."""
 import json
+import time
 import zipfile
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import requests
 
 from award_fetch import download, http_session, run
 from award_schemas import NSF_SCHEMA
 
 NSF_API_URL = "https://api.nsf.gov/services/v2/s3/list-files"
+# S3 refused NSF's fresh signed URLs with a 403 on 14 and 21 Dec 2026, which ended the weekly fetch (oxjob #3899): wait, list
+# again and go on with the new URLs. Seconds, for the whole fetch.
+RELIST_WAITS = (60, 300, 900)
 
 
 def flatten_award(award: dict) -> dict:
@@ -37,6 +42,12 @@ def flatten_award(award: dict) -> dict:
 
     for field in simple_fields:
         flat[field] = award.get(field)
+
+    # Historical.zip (111,623 awards, nearly all before 1976) names the obligated amount amd_amt and has no awd_amount.
+    # It is the same figure: NSF's API gives it as fundsObligatedAmt, equal on 120 of 120 (oxjob #3899). The 58 that hold 0
+    # (a travel contract with American Express, say) stay empty.
+    if award.get('_source_file') == 'Historical.zip':
+        flat['awd_amount'] = award.get('amd_amt') or None
 
     flat['inst_name'] = None
     flat['inst_city'] = None
@@ -119,23 +130,40 @@ def flatten_award(award: dict) -> dict:
     return flat
 
 
+def list_archives(session):
+    """NSF's archives by file name, in order, each with a signed URL that is new with every listing."""
+    response = session.get(NSF_API_URL, timeout=(15, 120))
+    response.raise_for_status()
+    manifest = response.json()
+    if manifest.get("isTruncated"):
+        raise ValueError("NSF file list is truncated")
+    files = sorted((f for f in manifest["files"]
+                    if f["fileName"].endswith(".zip")), key=lambda f: f["fileName"])
+    if not files or len({f["fileName"] for f in files}) != len(files):
+        raise ValueError("Empty or duplicate NSF archive list")
+    return {f["fileName"]: f for f in files}
+
+
 def build(directory):
     output = directory / "nsf.parquet"
     with http_session() as session:
-        response = session.get(NSF_API_URL, timeout=(15, 120))
-        response.raise_for_status()
-        manifest = response.json()
-        if manifest.get("isTruncated"):
-            raise ValueError("NSF file list is truncated")
-        files = sorted((f for f in manifest["files"]
-                        if f["fileName"].endswith(".zip")), key=lambda f: f["fileName"])
-        if not files or len({f["fileName"] for f in files}) != len(files):
-            raise ValueError("Empty or duplicate NSF archive list")
+        files = list_archives(session)
+        waits = list(RELIST_WAITS)
         total = 0
         with pq.ParquetWriter(output, NSF_SCHEMA, compression="snappy") as writer:
-            for info in files:
+            for name in list(files):
                 raw = directory / "download.zip"
-                download(session, info["downloadUrl"], raw, expected_size=info["size"])
+                while True:
+                    try:
+                        download(session, files[name]["downloadUrl"], raw, expected_size=files[name]["size"])
+                        break
+                    except requests.HTTPError as error:
+                        if error.response is None or error.response.status_code != 403 or not waits:
+                            raise
+                        print(json.dumps({"archive": name, "refused": 403, "listing_again_in_seconds": waits[0]}), flush=True)
+                        time.sleep(waits.pop(0))
+                        files = list_archives(session)
+                info = files[name]
                 count = 0
                 batch = []
                 with zipfile.ZipFile(raw) as archive:

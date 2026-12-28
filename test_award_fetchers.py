@@ -69,9 +69,41 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(table['awardee_name'].to_pylist(), ['Awardee University'])
             self.assertEqual(table['awardee_country_name'].to_pylist(), ['United States'])
             self.assertFalse((Path(tmp) / 'download.zip').exists())
+            self.assertEqual(table['awd_amount'].to_pylist(), [42.0])
             award['awd_id'] = None
             with self.assertRaises(ValueError):
                 nsf_awards.build(Path(tmp))
+
+    def test_nsf_historical_amounts_and_refused_urls(self):
+        import requests
+        listings, asked = [], []
+        class Session:
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+        def list_archives(session):
+            listings.append(1)
+            return {n: {'fileName': n, 'size': 9, 'downloadUrl': f'{n}?{len(listings)}'} for n in ('1978.zip', 'Historical.zip')}
+        def download(session, url, path, **kwargs):
+            asked.append(url)
+            if refuse and url.endswith('?1'):
+                raise requests.HTTPError(response=type('R', (), {'status_code': refuse})())
+            with zipfile.ZipFile(path, 'w') as z:
+                for n, amd_amt in (('a', 3000), ('b', 0)):       # Historical.zip names the amount amd_amt; 0 stays empty
+                    z.writestr(f'{n}.json', json.dumps({'awd_id': url[:4] + n, 'amd_amt': amd_amt}))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(nsf_awards, 'http_session', Session), \
+                patch.object(nsf_awards, 'list_archives', list_archives), patch.object(nsf_awards, 'download', download), \
+                patch.object(nsf_awards.time, 'sleep') as sleep:
+            refuse = 403
+            table = pq.read_table(nsf_awards.build(Path(tmp)))
+            self.assertEqual(dict(zip(table['awd_id'].to_pylist(), table['awd_amount'].to_pylist())),
+                             {'1978a': None, '1978b': None, 'Hista': 3000.0, 'Histb': None})
+            self.assertEqual(asked, ['1978.zip?1', '1978.zip?2', 'Historical.zip?2'])     # the new list serves the rest too
+            sleep.assert_called_once_with(60)
+            refuse = 500                                          # anything else still fails at once
+            listings.clear()
+            with self.assertRaises(requests.HTTPError):
+                nsf_awards.build(Path(tmp))
+            sleep.assert_called_once()
 
     def test_wellcome_citable_ids_and_deduplication(self):
         # Use the complete legacy source contract plus the columns transformed by the port.
