@@ -38,10 +38,11 @@ AMF = "{http://amf.openlib.org}"
 # register their works with Crossref (26 Dec 2026: 95% or more of the RePEc records matched to a work sat on one Crossref
 # describes; Cambridge 91%). RePEc's copy adds next to nothing there, and makes duplicates: a Springer or Palgrave chapter
 # comes with no DOI, the book's address and a title like "Introduction"; a Cambridge or Chicago book without its subtitle.
+# And shz, the help pages and tutorials of the SHAZAM program: not papers (1,360 new works on 29 Dec 2026).
 SKIP_ARCHIVES = ("hal", "arx", "aac", "ajn", "ajp", "bhx", "bla", "bpj", "caa", "cje", "cog", "cup", "dbk", "dem",
                  "eee", "ekm", "eme", "epw", "eur", "gam", "gvu", "hin", "hop", "ibn", "ier", "inm", "jda", "jfr",
                  "jns", "kap", "mcb", "mes", "mth", "nat", "now", "ntj", "oup", "pal", "plo", "rbs", "rfa", "rje",
-                 "rnd", "sae", "spr", "src", "ssi", "taf", "tpr", "ucp", "uwp", "vrs", "wly", "wsi", "zib")
+                 "rnd", "sae", "shz", "spr", "src", "ssi", "taf", "tpr", "ucp", "uwp", "vrs", "wly", "wsi", "zib")
 CHUNK = 10_000  # files fetched at a time
 IO_TIMEOUT = 600  # seconds of silence before rsync gives up
 MAX_SKIPPED = 0.01  # a chunk fails when more than this share of its files is missing or won't parse (min 10)
