@@ -232,8 +232,40 @@ class DataCiteHarvestTest(unittest.TestCase):
         with patch.object(D, "get_json", api), patch.object(D.time, "sleep", waits.append):
             with self.assertRaisesRegex(RuntimeError, "DataCite listing of 2026-11-26 came back short: 1828 of 2500"):
                 D.listed_ids(datetime.datetime(2026, 11, 26, tzinfo=UTC))
-        self.assertEqual(asked, [0] + [1000] * D.PAGE_ATTEMPTS)
-        self.assertEqual(waits, [10 * n for n in range(1, D.PAGE_ATTEMPTS)])
+        self.assertEqual(asked, ([0] + [1000] * D.PAGE_ATTEMPTS) * D.LISTING_WALKS)
+        self.assertEqual(waits, [10 * n for n in range(1, D.PAGE_ATTEMPTS)] * D.LISTING_WALKS)
+
+    def test_one_low_count_does_not_end_the_listing(self):
+        records = [f"10.1/{i:04d}" for i in range(2500)]
+        page_api, asked = self.short_page_api(records, {1000: (1,)})
+        api = lambda url, params=None: {"meta": {"total": 1500}} if params else page_api(url)
+        with patch.object(D, "get_json", api), patch.object(D.time, "sleep", lambda s: None):
+            ids = D.listed_ids(datetime.datetime(2026, 12, 24, tzinfo=UTC))
+        self.assertEqual(ids, set(records))
+
+    def test_listing_walks_the_day_again_when_full_pages_lacked_records(self):
+        """DataCite's fault on 19 Dec: pages of the first walk look full (1000 records and a next link) yet hold
+        records out of order or miss some, so the walk reaches the end short; the second walk fills the set."""
+        records = [f"10.1/{i:04d}" for i in range(2500)]
+        walks = []
+
+        def api(url, params=None):
+            if params:   # count
+                return {"meta": {"total": len(records)}}
+            offset = int(url.split("page[cursor]=")[1].split("&")[0]) - 1
+            if offset == 0:
+                walks.append(0)
+            page = records[offset:offset + 1000]
+            if len(walks) == 1 and offset == 1000:
+                page = page[:950] + records[:50]   # 50 missing, padded with records already seen
+            links = {"next": f"x?page[cursor]={offset + 1001}&q"} if len(page) == 1000 else {}
+            return {"meta": {"total": len(records)}, "links": links,
+                    "data": [work(d, "2026-11-26T20:11:10Z") for d in page]}
+
+        with patch.object(D, "get_json", api), patch.object(D.time, "sleep", lambda s: None):
+            ids = D.listed_ids(datetime.datetime(2026, 11, 26, tzinfo=UTC))
+        self.assertEqual(len(walks), 2)
+        self.assertEqual(ids, set(records))
 
     def test_one_failed_recheck_day_does_not_stop_the_others(self):
         done = []

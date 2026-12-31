@@ -45,6 +45,7 @@ LOCK_STALE = datetime.timedelta(minutes=20)
 ALERT_BEHIND = datetime.timedelta(hours=36)
 HOUR_ATTEMPTS = 3
 PAGE_ATTEMPTS = 6   # 25 Dec 2026: about 1 page in 6 came back short, and full when asked for again
+LISTING_WALKS = 2   # 31 Dec 2026: a second walk got 2026-11-29 past a page that stayed short; a walk of a big day takes ~1 h
 RECHECK_DAYS = (7, 30, 90)   # 16 Nov 2026: none missing 1-7 days back, 3 at 14 days, 7 at 28, 332 at 42
 
 s3 = boto3.client("s3")
@@ -194,13 +195,12 @@ def held_ids(day):
     return ids
 
 
-def listed_ids(day):
-    """Every DOI whose `updated` falls on the day, ids only. A listing that ends short asks for its last page again
-    (the cursor is the last record's sort key, so the same link resumes), up to PAGE_ATTEMPTS tries a page; fails if
-    that page stays short."""
-    query = window(day, day + datetime.timedelta(days=1, seconds=-1))
+def walk_listing(day, query, ids):
+    """Walk the day's listing once from the first page, adding its ids to `ids`; return DataCite's count at the end.
+    A walk that ends short asks for its last page again (the cursor is the last record's sort key, so the same link
+    resumes), up to PAGE_ATTEMPTS tries a page."""
     url = f"{BASE_URL}?page[cursor]=1&page[size]={BATCH_SIZE}&query={query}&fields[dois]=updated"
-    ids, attempt = set(), 1
+    attempt = 1
     while True:
         data = get_json(url)
         ids.update(d["id"].lower() for d in data.get("data", []))
@@ -208,14 +208,26 @@ def listed_ids(day):
         if next_url:
             url, attempt = next_url, 1
             continue
-        expected = count(query)
-        if len(ids) >= expected:
-            return ids
-        if attempt == PAGE_ATTEMPTS:
-            raise RuntimeError(f"DataCite listing of {day:%Y-%m-%d} came back short: {len(ids)} of {expected}")
+        expected = max(data.get("meta", {}).get("total", 0), count(query))   # one low count must not end the walk
+        if len(ids) >= expected or attempt == PAGE_ATTEMPTS:
+            return expected
         LOGGER.warning(f"Listing of {day:%Y-%m-%d} stopped at {len(ids)} of {expected}; asking for that page again.")
         time.sleep(10 * attempt)
         attempt += 1
+
+
+def listed_ids(day):
+    """Every DOI whose `updated` falls on the day, ids only. Full-looking pages can lack records too, so a walk that
+    ends short is followed by another walk of the whole day into the same set, up to LISTING_WALKS walks."""
+    query = window(day, day + datetime.timedelta(days=1, seconds=-1))
+    ids = set()
+    for walk in range(1, LISTING_WALKS + 1):
+        expected = walk_listing(day, query, ids)
+        if len(ids) >= expected:
+            return ids
+        if walk < LISTING_WALKS:
+            LOGGER.warning(f"Listing of {day:%Y-%m-%d} ended at {len(ids)} of {expected}; walking the day again.")
+    raise RuntimeError(f"DataCite listing of {day:%Y-%m-%d} came back short: {len(ids)} of {expected}")
 
 
 def recheck_day(day):
